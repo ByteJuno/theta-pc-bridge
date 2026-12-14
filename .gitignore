@@ -1,0 +1,60 @@
+# Bridge identity, local configuration and runtime output
+.state/
+bridge.crt
+bridge.key
+config.json
+daemon-config.json
+status.json
+daemon.lock
+*.pid
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+
+# Android and Gradle (keep the wrapper and its JAR)
+.gradle/
+.gradle-sandbox/
+.kotlin/
+build/
+local.properties
+.externalNativeBuild/
+.cxx/
+captures/
+*.apk
+*.aab
+*.apks
+*.idsig
+
+# Historical local validation notes contain machine-specific paths
+/android-plugin/VALIDATION.md
+
+# IDE and OS metadata
+.idea/
+.vscode/
+*.iml
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
