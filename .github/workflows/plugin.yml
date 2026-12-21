@@ -23,13 +23,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
       - run: bash gradlew :sdk:publishToMavenLocal
         working-directory: theta-host
       - run: bash gradlew :app:testDebugUnitTest :app:assembleRelease
         working-directory: android-plugin
       - name: Verify APK
-        run: $ANDROID_HOME/build-tools/37.0.0/apksigner verify --print-certs android-plugin/app/build/outputs/apk/release/app-release.apk
+        run: $(find $ANDROID_HOME/build-tools -name apksigner | sort -V | tail -1) verify --print-certs android-plugin/app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v4
         with:
           name: pc-bridge
