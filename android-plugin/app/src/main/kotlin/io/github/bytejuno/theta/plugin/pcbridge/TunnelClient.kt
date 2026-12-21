@@ -73,6 +73,8 @@ internal class BridgeTunnelClient(
     val status: StateFlow<BridgeStatusSnapshot> = _status.asStateFlow()
     private val operations = Mutex()
     private val leaseLock = Any()
+    // Callbacks may run on interrupted streams; avoid file-backed preference reads.
+    @Volatile private var keepAliveRequested = false
     private var lease: HostLease? = null
     @Volatile private var engine: BridgeEngine? = null
     @Volatile private var disposed = false
@@ -186,6 +188,7 @@ internal class BridgeTunnelClient(
         _status.value = BridgeStatusSnapshot(phase = ConnectionPhase.CONNECTING,
             pcHost = settings.pcHost, tunnelPort = settings.tunnelPort, phoneLocalAdbPort = settings.localAdbPort)
         val config = daemonConfig(settings, configStore.token(), configStore.certSha256(), configStore.unlockCredential())
+        keepAliveRequested = settings.keepAliveInBackground
         updateLease(wanted = true)
         lateinit var created: BridgeEngine
         created = engineFactory(config, BridgeEngine.Listener { json ->
@@ -211,7 +214,7 @@ internal class BridgeTunnelClient(
         runCatching { old?.release() }
     }
     private fun updateLease(wanted: Boolean) = synchronized(leaseLock) {
-        if (disposed || !wanted || !configStore.keepAliveEnabled() || _status.value.runtimeMode == RuntimeMode.ROOT_DAEMON) {
+        if (disposed || !wanted || !keepAliveRequested || _status.value.runtimeMode == RuntimeMode.ROOT_DAEMON) {
             releaseLease()
         } else {
             if (lease == null) lease = runCatching { keepAlive?.acquire() }.getOrNull()
@@ -231,6 +234,7 @@ internal class BridgeTunnelClient(
 
     fun setKeepAlive(enabled: Boolean): Job = action {
         configStore.setKeepAlive(enabled)
+        keepAliveRequested = enabled
         updateLease(engine != null && _status.value.phase != ConnectionPhase.AUTH_FAILED)
     }
 

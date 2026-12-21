@@ -150,7 +150,7 @@ internal fun BridgeSettingsScreen(
         // 1. Live Status Hero Card
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(24.dp),
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -175,7 +175,7 @@ internal fun BridgeSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = phaseLabel(status.phase, status.reconnectAttempt),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -202,8 +202,8 @@ internal fun BridgeSettingsScreen(
                     }
 
                     val adbBadgeColor = when (status.pcAdbState) {
-                        "device" -> Color(0xFF16A34A)
-                        "unauthorized", "offline" -> Color(0xFFDC2626)
+                        "device" -> MaterialTheme.colorScheme.primary
+                        "unauthorized", "offline" -> MaterialTheme.colorScheme.error
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Surface(
@@ -211,7 +211,12 @@ internal fun BridgeSettingsScreen(
                         color = adbBadgeColor.copy(alpha = 0.14f),
                     ) {
                         Text(
-                            text = "ADB: ${status.pcAdbState}",
+                            text = when (status.pcAdbState) {
+                                "device" -> "ADB 已连接"
+                                "unauthorized" -> "ADB 待授权"
+                                "offline" -> "ADB 离线"
+                                else -> "ADB 待检测"
+                            },
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = adbBadgeColor,
@@ -258,10 +263,10 @@ internal fun BridgeSettingsScreen(
                     )
                 }
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+
                 ) {
                     Text(
                         text = "流量 ↑ ${formatBytes(status.bytesUp)} · ↓ ${formatBytes(status.bytesDown)}",
@@ -327,7 +332,7 @@ internal fun BridgeSettingsScreen(
                             enabled = saved.isConfigured,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("一键连接电脑", maxLines = 1, softWrap = false)
+                            Text("连接电脑", maxLines = 1, softWrap = false)
                         }
                     }
                     OutlinedButton(
@@ -358,7 +363,64 @@ internal fun BridgeSettingsScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("一键开启本地 ADB ${localAdbPortText.ifBlank { "5555" }} (Root)", maxLines = 1, softWrap = false)
+                        Text("开启本地 ADB ${localAdbPortText.ifBlank { "5555" }} (Root)", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
+        // 2. One-Paste Pairing Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "连接新电脑",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "从电脑端状态面板复制配对码，粘贴后即可导入地址、令牌和证书指纹。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = pairingInput,
+                    onValueChange = { pairingInput = it },
+                    label = { Text("粘贴配对码") },
+                    placeholder = { Text("TBRIDGE1:...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                try {
+                                    val updated = withContext(Dispatchers.IO) {
+                                        configStore.applyPairingCode(pairingInput)
+                                    }
+                                    syncFields(updated)
+                                    client.configChanged().join()
+                                    pairingInput = ""
+                                    showFeedback("配对成功，正在连接 ${updated.pcHost}:${updated.tunnelPort}")
+                                    client.connect()
+                                } catch (e: Exception) {
+                                    showFeedback(e.message ?: "配对码无效", isError = true)
+                                }
+                            }
+                        },
+                        enabled = pairingInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("配对并连接")
                     }
                 }
             }
@@ -366,7 +428,7 @@ internal fun BridgeSettingsScreen(
 
         Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("后台常驻与保活", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("后台运行", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text("${when (rootAvailable) { true -> "Root 可用"; false -> "无 Root"; null -> "正在检测 Root…" }} · 电池：${if (batteryUnrestricted) "无限制" else "受优化限制"}")
                 if (rootAvailable == true) {
                     Text(when {
@@ -401,7 +463,7 @@ internal fun BridgeSettingsScreen(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("宿主前台保活（锁屏不断连）", modifier = Modifier.weight(1f))
+                    Text("通过前台通知保持连接", modifier = Modifier.weight(1f))
                     Switch(checked = keepAlive, onCheckedChange = { enabled ->
                         keepAlive = enabled
                         scope.launch { client.setKeepAlive(enabled).join(); saved = configStore.load() }
@@ -439,71 +501,6 @@ internal fun BridgeSettingsScreen(
                 }
             }
         }
-
-        // 2. One-Paste Pairing Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "快速配对（推荐）",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "在电脑运行桥接服务并打开状态面板，复制 TBRIDGE1: 配对码粘贴到下方即可自动填入地址、加密令牌与证书指纹。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = pairingInput,
-                    onValueChange = { pairingInput = it },
-                    label = { Text("粘贴配对码") },
-                    placeholder = { Text("TBRIDGE1:...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    val updated = withContext(Dispatchers.IO) {
-                                        configStore.applyPairingCode(pairingInput)
-                                    }
-                                    syncFields(updated)
-                                    client.configChanged().join()
-                                    pairingInput = ""
-                                    showFeedback("配对成功，正在连接 ${updated.pcHost}:${updated.tunnelPort}")
-                                    client.connect()
-                                } catch (e: Exception) {
-                                    showFeedback(e.message ?: "配对码无效", isError = true)
-                                }
-                            }
-                        },
-                        enabled = pairingInput.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("导入配对码并连接")
-                    }
-                }
-            }
-        }
-
-        UnlockSettingsCard(
-            saved = saved,
-            rootMode = status.runtimeMode == RuntimeMode.ROOT_DAEMON,
-            configStore = configStore,
-            client = client,
-            onSaved = { saved = it },
-        )
 
         // 3. Feedback Banner
         feedbackMessage?.let { msg ->
@@ -559,7 +556,7 @@ internal fun BridgeSettingsScreen(
                     OutlinedTextField(
                         value = localAdbPortText,
                         onValueChange = { localAdbPortText = it.filter(Char::isDigit) },
-                        label = { Text("手机本地 ADB 端口") },
+                        label = { Text("手机 ADB 端口") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -641,6 +638,14 @@ internal fun BridgeSettingsScreen(
                 }
             }
         }
+
+        UnlockSettingsCard(
+            saved = saved,
+            rootMode = status.runtimeMode == RuntimeMode.ROOT_DAEMON,
+            configStore = configStore,
+            client = client,
+            onSaved = { saved = it },
+        )
 
         // 5. Live Connection Event Log
         Card(
@@ -735,7 +740,7 @@ private fun UnlockSettingsCard(
     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("锁屏解锁", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("远程解锁设置", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
                     Text(if (saved.hasUnlockCredential) "已保存锁屏密码" else "未设置",
                         Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
@@ -796,11 +801,11 @@ private fun MetricChip(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        color = MaterialTheme.colorScheme.surface,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = label,

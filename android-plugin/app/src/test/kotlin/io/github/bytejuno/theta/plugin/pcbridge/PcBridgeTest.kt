@@ -40,7 +40,10 @@ import org.junit.Test
 class PcBridgeTest {
     private class MemoryPrefs : PluginPrefs {
         private val map = mutableMapOf<String, String>()
-        override fun get(key: String): String? = map[key]
+        override fun get(key: String): String? {
+            if (Thread.currentThread().isInterrupted) throw java.nio.channels.ClosedByInterruptException()
+            return map[key]
+        }
         override fun put(key: String, value: String?) {
             if (value == null) map.remove(key) else map[key] = value
         }
@@ -391,14 +394,23 @@ class PcBridgeTest {
         val daemon = FakeDaemon()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         var created = 0
+        lateinit var streamListener: BridgeEngine.Listener
         val client = BridgeTunnelClient(store, scope, HostKeepAliveCompat.from(keepAlive), daemon = daemon,
-            engineFactory = { config, listener -> created++; BridgeEngine(config, listener) })
+            engineFactory = { config, listener -> streamListener = listener; created++; BridgeEngine(config, listener) })
         try {
             client.connect().join()
             assertEquals(1, created)
             assertEquals(1, keepAlive.acquired)
             assertEquals(RuntimeMode.HOST_KEEP_ALIVE, client.status.value.runtimeMode)
             assertTrue(keepAlive.updates.isNotEmpty())
+            // Simulate the final status callback on an interrupted forwarding thread.
+            val callback = java.util.concurrent.FutureTask<Boolean> {
+                Thread.currentThread().interrupt()
+                streamListener.changed(JSONObject().put("phase", "RECONNECTING"))
+                Thread.currentThread().isInterrupted
+            }
+            Thread(callback, "pc-bridge-stream").start()
+            assertTrue(callback.get(5, java.util.concurrent.TimeUnit.SECONDS))
             client.setKeepAlive(false).join()
             assertEquals(1, keepAlive.released)
             assertFalse(store.load().keepAliveInBackground)
