@@ -1,0 +1,38 @@
+name: Android plugin
+on:
+  push:
+    paths: ['android-plugin/**', '.github/workflows/plugin.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ByteJuno/Theta
+          ref: 8a23e387b589cb02933672054d91e0d124e097c8
+          path: theta-host
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
+      - run: bash gradlew :sdk:publishToMavenLocal
+        working-directory: theta-host
+      - run: bash gradlew :app:testDebugUnitTest :app:assembleRelease
+        working-directory: android-plugin
+      - name: Verify APK
+        run: $ANDROID_HOME/build-tools/37.0.0/apksigner verify --print-certs android-plugin/app/build/outputs/apk/release/app-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-bridge
+          path: android-plugin/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
