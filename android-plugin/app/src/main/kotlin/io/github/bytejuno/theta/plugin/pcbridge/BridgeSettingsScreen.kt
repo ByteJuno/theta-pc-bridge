@@ -6,7 +6,9 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,14 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +58,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private enum class BridgePage {
+    OVERVIEW,
+    PROFILES,
+    MANUAL_CONFIG,
+    BACKGROUND,
+    UNLOCK,
+    LOGS,
+}
+
 @Composable
 internal fun BridgeSettingsScreen(
     configStore: BridgeConfigStore,
@@ -66,6 +75,9 @@ internal fun BridgeSettingsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val status by client.status.collectAsState()
+
+    var currentPage by remember { mutableStateOf(BridgePage.OVERVIEW) }
+    var showPairingDialog by remember { mutableStateOf(false) }
 
     var saved by remember { mutableStateOf(BridgeSettings()) }
     var pairingInput by remember { mutableStateOf("") }
@@ -142,509 +154,147 @@ internal fun BridgeSettingsScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // 1. Live Status Hero Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(phaseColor(status.phase)),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = phaseLabel(status.phase, status.reconnectAttempt),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val subtitle = when (status.phase) {
-                                ConnectionPhase.CONNECTED -> {
-                                    val pc = status.pcName.ifBlank { saved.pcNameHint.ifBlank { status.pcHost } }
-                                    val via = status.pcHost.takeIf { it.isNotBlank() && it != pc }?.let { " ($it)" }.orEmpty()
-                                    "$pc$via · 127.0.0.1:${status.pcLocalAdbPort}"
-                                }
-                                ConnectionPhase.CONNECTING, ConnectionPhase.RECONNECTING ->
-                                    "${status.pcHost}:${status.tunnelPort}"
-                                else ->
-                                    if (saved.isConfigured) {
-                                        val extra = if (saved.effectiveHosts.size > 1) " (+${saved.effectiveHosts.size - 1} 备用)" else ""
-                                        "目标 ${saved.pcHost}:${saved.tunnelPort}$extra"
-                                    } else "请先粘贴电脑端配对码"
-                            }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    val adbBadgeColor = when (status.pcAdbState) {
-                        "device" -> MaterialTheme.colorScheme.primary
-                        "unauthorized", "offline" -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = adbBadgeColor.copy(alpha = 0.14f),
-                    ) {
-                        Text(
-                            text = when (status.pcAdbState) {
-                                "device" -> "ADB 已连接"
-                                "unauthorized" -> "ADB 待授权"
-                                "offline" -> "ADB 离线"
-                                else -> "ADB 待检测"
-                            },
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = adbBadgeColor,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-
-                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+    if (showPairingDialog) {
+        AlertDialog(
+            onDismissRequest = { showPairingDialog = false },
+            title = { Text("配对新电脑") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        when (status.runtimeMode) {
-                            RuntimeMode.ROOT_DAEMON -> "Root 系统级守护"
-                            RuntimeMode.HOST_KEEP_ALIVE -> "宿主前台保活"
-                            RuntimeMode.IN_PROCESS -> "应用内运行"
-                        },
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-
-                // Telemetry metrics row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MetricChip(
-                        label = "心跳延迟",
-                        value = status.rttMs?.let { "${it} ms" } ?: "--",
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricChip(
-                        label = "在线时长",
-                        value = status.connectedSinceMs?.let {
-                            formatDuration(((nowMs - it) / 1000L).coerceAtLeast(0L))
-                        } ?: "--",
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricChip(
-                        label = "活跃流",
-                        value = "${status.activeStreams} / ${status.totalStreams}",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-
-                ) {
-                    Text(
-                        text = "流量 ↑ ${formatBytes(status.bytesUp)} · ↓ ${formatBytes(status.bytesDown)}",
+                        "从电脑端状态面板复制配对码，同电脑自动合并多地址，新电脑将自动新增独立配置。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    val localLabel = when (status.localAdbProbe) {
-                        LocalAdbProbeState.REACHABLE -> "本地 ADB(${status.phoneLocalAdbPort}) 可达"
-                        LocalAdbProbeState.UNREACHABLE -> "本地 ADB(${status.phoneLocalAdbPort}) 未开启"
-                        LocalAdbProbeState.UNKNOWN -> "本地 ADB 未检测"
-                    }
-                    val localColor = when (status.localAdbProbe) {
-                        LocalAdbProbeState.REACHABLE -> Color(0xFF16A34A)
-                        LocalAdbProbeState.UNREACHABLE -> Color(0xFFD97706)
-                        LocalAdbProbeState.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Text(
-                        text = localLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = localColor,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-
-                status.lastError?.takeIf { it.isNotBlank() }?.let { err ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = err,
-                            modifier = Modifier.padding(10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val active = status.phase == ConnectionPhase.CONNECTED ||
-                        status.phase == ConnectionPhase.CONNECTING ||
-                        status.phase == ConnectionPhase.RECONNECTING
-                    if (active) {
-                        OutlinedButton(
-                            onClick = { client.disconnect() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("断开", maxLines = 1, softWrap = false)
-                        }
-                        Button(
-                            onClick = { client.connect() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("重连", maxLines = 1, softWrap = false)
-                        }
-                    } else {
-                        Button(
-                            onClick = { client.connect() },
-                            enabled = saved.isConfigured,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("连接电脑", maxLines = 1, softWrap = false)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                val port = localAdbPortText.toIntOrNull() ?: saved.localAdbPort
-                                val ok = client.probeLocalAdb(port)
-                                showFeedback(
-                                    if (ok) "本地 ADB 127.0.0.1:$port 正常监听中"
-                                    else "本地 ADB 127.0.0.1:$port 未监听（可点下方「开启 5555 (Root)」一键拉起）",
-                                    isError = !ok,
-                                )
-                            }
-                        },
-                    ) {
-                        Text("探测 ADB", maxLines = 1, softWrap = false)
-                    }
-                }
-
-                if (status.localAdbProbe == LocalAdbProbeState.UNREACHABLE) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                val port = localAdbPortText.toIntOrNull() ?: saved.localAdbPort
-                                val (ok, msg) = client.enableLocalAdbViaRoot(port)
-                                showFeedback(msg, isError = !ok)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("开启本地 ADB ${localAdbPortText.ifBlank { "5555" }} (Root)", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-
-        // 1.5 Saved Computers & Multi-Host Failover Card
-        if (saved.profiles.isNotEmpty() || saved.effectiveHosts.isNotEmpty()) {
-            SavedProfilesCard(
-                saved = saved,
-                connectedHost = if (status.phase == ConnectionPhase.CONNECTED) status.pcHost else null,
-                configStore = configStore,
-                client = client,
-                onUpdated = { updated, message, isError ->
-                    syncFields(updated)
-                    if (message != null) showFeedback(message, isError)
-                },
-            )
-        }
-
-        // 2. One-Paste Pairing Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "连接新电脑",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "从电脑端状态面板复制配对码，同电脑自动合并多地址，新电脑将自动新增独立配置。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = pairingInput,
-                    onValueChange = { pairingInput = it },
-                    label = { Text("粘贴配对码") },
-                    placeholder = { Text("TBRIDGE1:...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    val updated = withContext(Dispatchers.IO) {
-                                        configStore.applyPairingCode(pairingInput)
-                                    }
-                                    syncFields(updated)
-                                    client.configChanged().join()
-                                    pairingInput = ""
-                                    val hostSummary = if (updated.effectiveHosts.size > 1) {
-                                        "${updated.pcHost} 等 ${updated.effectiveHosts.size} 个地址"
-                                    } else "${updated.pcHost}:${updated.tunnelPort}"
-                                    showFeedback("配对成功，正在连接 $hostSummary")
-                                    val after = client.status.value
-                                    if (after.runtimeMode != RuntimeMode.ROOT_DAEMON && after.phase == ConnectionPhase.DISCONNECTED) {
-                                        client.connect()
-                                    }
-                                } catch (e: Exception) {
-                                    showFeedback(e.message ?: "配对码无效", isError = true)
-                                }
-                            }
-                        },
-                        enabled = pairingInput.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("配对并连接")
-                    }
-                }
-            }
-        }
-
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("后台运行", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("${when (rootAvailable) { true -> "Root 可用"; false -> "无 Root"; null -> "正在检测 Root…" }} · 电池：${if (batteryUnrestricted) "无限制" else "受优化限制"}")
-                if (rootAvailable == true) {
-                    Text(when {
-                        status.runtimeMode == RuntimeMode.ROOT_DAEMON -> "运行中 (PID ${status.pid})"
-                        rootInstalled -> "已安装未运行"
-                        else -> "未安装"
-                    })
-                    if (rootInstalled && rootOutdated) {
-                        Text(
-                            "守护进程版本落后于当前插件，请点击「更新并重启守护」",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Button(onClick = {
-                        scope.launch {
-                            busy = true
-                            try {
-                                client.installDaemon().join()
-                                withContext(Dispatchers.IO) {
-                                    rootInstalled = client.rootController?.isInstalled() == true
-                                    rootOutdated = if (rootInstalled) (client.rootController?.isDaemonOutdated() ?: false) else false
-                                }
-                                val ok = client.status.value.runtimeMode == RuntimeMode.ROOT_DAEMON
-                                showFeedback(if (ok) "Root 守护已启用" else client.status.value.lastError ?: "守护启动失败", !ok)
-                            } finally { busy = false }
-                        }
-                    }, enabled = !busy && saved.isConfigured, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (rootInstalled) "更新并重启守护" else "安装并启用 Root 开机守护")
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { scope.launch { busy = true; try { client.stopDaemon().join(); client.refreshStatus() } finally { busy = false } } },
-                            enabled = !busy && rootInstalled) { Text("停止守护") }
-                        OutlinedButton(onClick = { scope.launch {
-                            busy = true
-                            try {
-                                client.stopDaemon(uninstall = true).join()
-                                rootInstalled = withContext(Dispatchers.IO) { client.rootController?.isInstalled() == true }
-                                rootOutdated = false
-                                showFeedback(if (rootInstalled) "卸载失败：${client.status.value.lastError.orEmpty()}" else "Root 守护已卸载", rootInstalled)
-                            } finally { busy = false }
-                        } }, enabled = !busy && rootInstalled) { Text("卸载守护") }
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("通过前台通知保持连接", modifier = Modifier.weight(1f))
-                    Switch(checked = keepAlive, onCheckedChange = { enabled ->
-                        keepAlive = enabled
-                        scope.launch { client.setKeepAlive(enabled).join(); saved = configStore.load() }
-                    })
-                }
-                Text("Root 守护独立运行；应用内连接由支持保活的 Theta 宿主显示前台通知。旧版宿主请同时设置电池无限制。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        scanning = true; discovered = emptyList()
-                        try {
-                            discovered = AdbMdnsDiscovery(appContext).discover()
-                            showFeedback(if (discovered.isEmpty()) "未发现无线调试服务，请开启本机无线调试并连接 Wi-Fi" else "发现 ${discovered.size} 个服务，可应用本机端口")
-                        } catch (e: Exception) { showFeedback(e.message ?: "扫描失败", true) }
-                        finally { scanning = false }
-                    }
-                }, enabled = !scanning, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (scanning) "正在扫描（约 5 秒）…" else "扫描无线调试端口 (mDNS)")
-                }
-                discovered.forEach { service ->
-                    TextButton(onClick = {
-                        scope.launch {
-                            configStore.setLocalAdbPort(service.port)
-                            localAdbPortText = service.port.toString(); saved = configStore.load()
-                            client.configChanged().join()
-                            showFeedback(client.status.value.lastError ?: "已保存本机无线调试端口 ${service.port}", client.status.value.lastError != null)
-                        }
-                    }, enabled = service.isLocal) {
-                        Text("${service.serviceName} · ${service.host}:${service.port} · ${if (service.isLocal) "应用端口" else "其他设备"}")
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { openSystemSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) }) { Text("电池无限制") }
-                    TextButton(onClick = { openSystemSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, true) }) { Text("通知 / 自启动设置") }
-                }
-            }
-        }
-
-        // 3. Feedback Banner
-        feedbackMessage?.let { msg ->
-            Surface(
-                color = if (feedbackIsError) MaterialTheme.colorScheme.errorContainer
-                else MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = msg,
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (feedbackIsError) MaterialTheme.colorScheme.onErrorContainer
-                    else MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-
-        // 4. Manual Configuration Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "连接配置",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                OutlinedTextField(
-                    value = pcHost,
-                    onValueChange = { pcHost = it },
-                    label = { Text("电脑 IP / Tailscale 地址") },
-                    placeholder = { Text("例如 100.64.0.10 或 192.168.1.100") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
                     OutlinedTextField(
-                        value = tunnelPortText,
-                        onValueChange = { tunnelPortText = it.filter(Char::isDigit) },
-                        label = { Text("隧道端口") },
+                        value = pairingInput,
+                        onValueChange = { pairingInput = it },
+                        label = { Text("粘贴配对码") },
+                        placeholder = { Text("TBRIDGE1:...") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = localAdbPortText,
-                        onValueChange = { localAdbPortText = it.filter(Char::isDigit) },
-                        label = { Text("手机 ADB 端口") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                OutlinedTextField(
-                    value = deviceName,
-                    onValueChange = { deviceName = it },
-                    label = { Text("设备显示名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it },
-                    label = {
-                        Text(if (saved.hasToken) "配对令牌（已加密保存，留空保持不变）" else "配对令牌")
-                    },
-                    singleLine = true,
-                    visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        TextButton(onClick = { tokenVisible = !tokenVisible }) {
-                            Text(if (tokenVisible) "隐藏" else "显示")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = certShaInput,
-                    onValueChange = { certShaInput = it },
-                    label = { Text("电脑证书 SHA-256 指纹（防中间人攻击）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("启动 Theta 时自动连接", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "开启后进入 Theta 即自动建立反向隧道并保活重连",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = autoConnect, onCheckedChange = { autoConnect = it })
-                }
-
+            },
+            confirmButton = {
                 Button(
+                    enabled = pairingInput.isNotBlank(),
                     onClick = {
+                        val raw = pairingInput
+                        showPairingDialog = false
+                        scope.launch {
+                            try {
+                                val updated = withContext(Dispatchers.IO) {
+                                    configStore.applyPairingCode(raw)
+                                }
+                                syncFields(updated)
+                                client.configChanged().join()
+                                pairingInput = ""
+                                val hostSummary = if (updated.effectiveHosts.size > 1) {
+                                    "${updated.pcHost} 等 ${updated.effectiveHosts.size} 个地址"
+                                } else "${updated.pcHost}:${updated.tunnelPort}"
+                                showFeedback("配对成功，正在连接 $hostSummary")
+                                val after = client.status.value
+                                if (after.runtimeMode != RuntimeMode.ROOT_DAEMON && after.phase == ConnectionPhase.DISCONNECTED) {
+                                    client.connect()
+                                }
+                            } catch (e: Exception) {
+                                showFeedback(e.message ?: "配对码无效", isError = true)
+                            }
+                        }
+                    },
+                ) { Text("导入并连接") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPairingDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    Crossfade(targetState = currentPage, label = "pc_bridge_page") { page ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (page != BridgePage.OVERVIEW) {
+                MiuixSubpageHeader(
+                    title = when (page) {
+                        BridgePage.PROFILES -> "已保存的电脑"
+                        BridgePage.MANUAL_CONFIG -> "手动连接配置"
+                        BridgePage.BACKGROUND -> "后台运行与守护"
+                        BridgePage.UNLOCK -> "远程锁屏解锁"
+                        BridgePage.LOGS -> "实时连接日志"
+                        BridgePage.OVERVIEW -> ""
+                    },
+                    onBack = { currentPage = BridgePage.OVERVIEW },
+                )
+            }
+
+            feedbackMessage?.let { msg ->
+                Surface(
+                    color = if (feedbackIsError) MaterialTheme.colorScheme.errorContainer
+                    else MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { feedbackMessage = null },
+                ) {
+                    Text(
+                        text = msg,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (feedbackIsError) MaterialTheme.colorScheme.onErrorContainer
+                        else MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+
+            when (page) {
+                BridgePage.OVERVIEW -> OverviewPage(
+                    status = status,
+                    saved = saved,
+                    nowMs = nowMs,
+                    rootInstalled = rootInstalled,
+                    rootOutdated = rootOutdated,
+                    localAdbPortText = localAdbPortText,
+                    client = client,
+                    onOpenPairing = { showPairingDialog = true },
+                    onNavigate = { currentPage = it },
+                    onFeedback = ::showFeedback,
+                )
+
+                BridgePage.PROFILES -> SavedProfilesSubpage(
+                    saved = saved,
+                    connectedHost = if (status.phase == ConnectionPhase.CONNECTED) status.pcHost else null,
+                    configStore = configStore,
+                    client = client,
+                    onUpdated = { updated, message, isError ->
+                        syncFields(updated)
+                        if (message != null) showFeedback(message, isError)
+                    },
+                )
+
+                BridgePage.MANUAL_CONFIG -> ManualConfigSubpage(
+                    saved = saved,
+                    pcHost = pcHost,
+                    onPcHostChange = { pcHost = it },
+                    tunnelPortText = tunnelPortText,
+                    onTunnelPortChange = { tunnelPortText = it.filter(Char::isDigit) },
+                    localAdbPortText = localAdbPortText,
+                    onLocalAdbPortChange = { localAdbPortText = it.filter(Char::isDigit) },
+                    deviceName = deviceName,
+                    onDeviceNameChange = { deviceName = it },
+                    tokenInput = tokenInput,
+                    onTokenChange = { tokenInput = it },
+                    tokenVisible = tokenVisible,
+                    onToggleTokenVisible = { tokenVisible = !tokenVisible },
+                    certShaInput = certShaInput,
+                    onCertShaChange = { certShaInput = it },
+                    autoConnect = autoConnect,
+                    onAutoConnectChange = { autoConnect = it },
+                    onSave = {
                         scope.launch {
                             try {
                                 val tPort = tunnelPortText.toIntOrNull() ?: throw IllegalArgumentException("隧道端口无效")
@@ -668,73 +318,411 @@ internal fun BridgeSettingsScreen(
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("保存配置")
-                }
-            }
-        }
-
-        UnlockSettingsCard(
-            saved = saved,
-            rootMode = status.runtimeMode == RuntimeMode.ROOT_DAEMON,
-            configStore = configStore,
-            client = client,
-            onSaved = { saved = it },
-        )
-
-        // 5. Live Connection Event Log
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "实时连接日志 (${status.events.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                 )
-                if (status.events.isEmpty()) {
-                    Text(
-                        text = "暂无连接记录",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    status.events.asReversed().forEachIndexed { idx, ev ->
-                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = ev.time,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = ev.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (ev.isError) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
 
-        Spacer(Modifier.height(16.dp))
+                BridgePage.BACKGROUND -> BackgroundSubpage(
+                    status = status,
+                    saved = saved,
+                    rootAvailable = rootAvailable,
+                    rootInstalled = rootInstalled,
+                    rootOutdated = rootOutdated,
+                    batteryUnrestricted = batteryUnrestricted,
+                    keepAlive = keepAlive,
+                    busy = busy,
+                    scanning = scanning,
+                    discovered = discovered,
+                    onInstallDaemon = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                client.installDaemon().join()
+                                withContext(Dispatchers.IO) {
+                                    rootInstalled = client.rootController?.isInstalled() == true
+                                    rootOutdated = if (rootInstalled) (client.rootController?.isDaemonOutdated() ?: false) else false
+                                }
+                                val ok = client.status.value.runtimeMode == RuntimeMode.ROOT_DAEMON
+                                showFeedback(if (ok) "Root 守护已启用" else client.status.value.lastError ?: "守护启动失败", !ok)
+                            } finally { busy = false }
+                        }
+                    },
+                    onStopDaemon = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                client.stopDaemon().join()
+                                client.refreshStatus()
+                                showFeedback("Root 守护已停止")
+                            } finally { busy = false }
+                        }
+                    },
+                    onUninstallDaemon = {
+                        scope.launch {
+                            busy = true
+                            try {
+                                client.stopDaemon(uninstall = true).join()
+                                rootInstalled = withContext(Dispatchers.IO) { client.rootController?.isInstalled() == true }
+                                rootOutdated = false
+                                showFeedback(if (rootInstalled) "卸载失败：${client.status.value.lastError.orEmpty()}" else "Root 守护已卸载", rootInstalled)
+                            } finally { busy = false }
+                        }
+                    },
+                    onToggleKeepAlive = { enabled ->
+                        keepAlive = enabled
+                        scope.launch {
+                            client.setKeepAlive(enabled).join()
+                            saved = configStore.load()
+                        }
+                    },
+                    onScanMdns = {
+                        scope.launch {
+                            scanning = true
+                            discovered = emptyList()
+                            try {
+                                discovered = AdbMdnsDiscovery(appContext).discover()
+                                showFeedback(if (discovered.isEmpty()) "未发现无线调试服务，请开启本机无线调试并连接 Wi-Fi" else "发现 ${discovered.size} 个服务，可点击应用本机端口")
+                            } catch (e: Exception) {
+                                showFeedback(e.message ?: "扫描失败", true)
+                            } finally { scanning = false }
+                        }
+                    },
+                    onApplyMdnsPort = { port ->
+                        scope.launch {
+                            configStore.setLocalAdbPort(port)
+                            localAdbPortText = port.toString()
+                            saved = configStore.load()
+                            client.configChanged().join()
+                            showFeedback(client.status.value.lastError ?: "已保存本机无线调试端口 $port", client.status.value.lastError != null)
+                        }
+                    },
+                    onOpenBattery = { openSystemSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
+                    onOpenAppSettings = { openSystemSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, true) },
+                )
+
+                BridgePage.UNLOCK -> UnlockSubpage(
+                    saved = saved,
+                    rootMode = status.runtimeMode == RuntimeMode.ROOT_DAEMON,
+                    configStore = configStore,
+                    client = client,
+                    onSaved = { saved = it },
+                )
+
+                BridgePage.LOGS -> LogsSubpage(events = status.events)
+            }
+
+            Spacer(Modifier.height(16.dp))
+        }
     }
 }
 
 @Composable
-private fun SavedProfilesCard(
+private fun OverviewPage(
+    status: BridgeStatusSnapshot,
+    saved: BridgeSettings,
+    nowMs: Long,
+    rootInstalled: Boolean,
+    rootOutdated: Boolean,
+    localAdbPortText: String,
+    client: BridgeTunnelClient,
+    onOpenPairing: () -> Unit,
+    onNavigate: (BridgePage) -> Unit,
+    onFeedback: (String, Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+
+    // 1. Compact Miuix Status Hero Card
+    MiuixCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(phaseColor(status.phase)),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = phaseLabel(status.phase, status.reconnectAttempt),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitle = when (status.phase) {
+                            ConnectionPhase.CONNECTED -> {
+                                val pc = status.pcName.ifBlank { saved.pcNameHint.ifBlank { status.pcHost } }
+                                val via = status.pcHost.takeIf { it.isNotBlank() && it != pc }?.let { " ($it)" }.orEmpty()
+                                "$pc$via · 127.0.0.1:${status.pcLocalAdbPort}"
+                            }
+                            ConnectionPhase.CONNECTING, ConnectionPhase.RECONNECTING ->
+                                "${status.pcHost}:${status.tunnelPort}"
+                            else ->
+                                if (saved.isConfigured) {
+                                    val extra = if (saved.effectiveHosts.size > 1) " (+${saved.effectiveHosts.size - 1} 备用)" else ""
+                                    "目标 ${saved.pcHost}:${saved.tunnelPort}$extra"
+                                } else "请点击下方「配对新电脑」导入配对码"
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                MiuixStatusBadge(
+                    label = when (status.pcAdbState) {
+                        "device" -> "ADB 已连接"
+                        "unauthorized" -> "ADB 待授权"
+                        "offline" -> "ADB 离线"
+                        else -> "ADB 待检测"
+                    },
+                    positive = status.pcAdbState == "device",
+                    danger = status.pcAdbState == "unauthorized" || status.pcAdbState == "offline",
+                )
+            }
+
+            // Compact inline telemetry strip
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val rtt = status.rttMs?.let { "${it} ms" } ?: "--"
+                        val dur = status.connectedSinceMs?.let {
+                            formatDuration(((nowMs - it) / 1000L).coerceAtLeast(0L))
+                        } ?: "--"
+                        Text(
+                            text = "延迟 $rtt · 在线 $dur · ${status.activeStreams}/${status.totalStreams} 流",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = when (status.runtimeMode) {
+                                RuntimeMode.ROOT_DAEMON -> "Root 守护"
+                                RuntimeMode.HOST_KEEP_ALIVE -> "宿主保活"
+                                RuntimeMode.IN_PROCESS -> "应用内"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "流量 ↑ ${formatBytes(status.bytesUp)} · ↓ ${formatBytes(status.bytesDown)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val localLabel = when (status.localAdbProbe) {
+                            LocalAdbProbeState.REACHABLE -> "本地 ADB:${status.phoneLocalAdbPort} 可达"
+                            LocalAdbProbeState.UNREACHABLE -> "本地 ADB:${status.phoneLocalAdbPort} 未开启"
+                            LocalAdbProbeState.UNKNOWN -> "本地 ADB 未检测"
+                        }
+                        val localColor = when (status.localAdbProbe) {
+                            LocalAdbProbeState.REACHABLE -> Color(0xFF16A34A)
+                            LocalAdbProbeState.UNREACHABLE -> Color(0xFFD97706)
+                            LocalAdbProbeState.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Text(
+                            text = localLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = localColor,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            status.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = err,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val active = status.phase == ConnectionPhase.CONNECTED ||
+                    status.phase == ConnectionPhase.CONNECTING ||
+                    status.phase == ConnectionPhase.RECONNECTING
+                if (active) {
+                    OutlinedButton(
+                        onClick = { client.disconnect() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("断开", maxLines = 1, softWrap = false) }
+                    Button(
+                        onClick = { client.connect() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("重连", maxLines = 1, softWrap = false) }
+                } else {
+                    Button(
+                        onClick = { client.connect() },
+                        enabled = saved.isConfigured,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("连接电脑", maxLines = 1, softWrap = false) }
+                }
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val port = localAdbPortText.toIntOrNull() ?: saved.localAdbPort
+                            val ok = client.probeLocalAdb(port)
+                            onFeedback(
+                                if (ok) "本地 ADB 127.0.0.1:$port 正常监听中"
+                                else "本地 ADB 127.0.0.1:$port 未监听（可点下方按钮或进「后台运行」扫描端口）",
+                                !ok,
+                            )
+                        }
+                    },
+                ) { Text("探测", maxLines = 1, softWrap = false) }
+            }
+
+            if (status.localAdbProbe == LocalAdbProbeState.UNREACHABLE) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val port = localAdbPortText.toIntOrNull() ?: saved.localAdbPort
+                            val (ok, msg) = client.enableLocalAdbViaRoot(port)
+                            onFeedback(msg, !ok)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("开启本地 ADB ${localAdbPortText.ifBlank { "5555" }} (Root)", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+
+    // 2. Group: Connection
+    MiuixSectionTitle("连接")
+    MiuixCard {
+        val activeName = saved.pcNameHint.ifBlank { saved.pcHost.ifBlank { "未配置" } }
+        val hostCount = saved.effectiveHosts.size
+        val profileSummary = when {
+            saved.profiles.isEmpty() && hostCount == 0 -> "尚未保存任何电脑，请先配对"
+            status.phase == ConnectionPhase.CONNECTED && status.pcHost.isNotBlank() ->
+                "$activeName · 当前命中 ${status.pcHost}"
+            else -> "$activeName · $hostCount 个候选地址"
+        }
+        MiuixArrowRow(
+            title = "已保存的电脑与地址",
+            summary = profileSummary,
+            valueText = if (saved.profiles.isNotEmpty()) "${saved.profiles.size} 台" else null,
+            onClick = { onNavigate(BridgePage.PROFILES) },
+        )
+        MiuixDivider()
+        MiuixArrowRow(
+            title = "配对新电脑",
+            summary = "粘贴电脑端 TBRIDGE1: 配对码（同电脑自动合并多地址）",
+            onClick = onOpenPairing,
+        )
+        MiuixDivider()
+        MiuixArrowRow(
+            title = "手动连接配置",
+            summary = "隧道端口 ${saved.tunnelPort} · 手机 ADB ${saved.localAdbPort} · ${saved.deviceName}",
+            onClick = { onNavigate(BridgePage.MANUAL_CONFIG) },
+        )
+    }
+
+    // 3. Group: Background & Security
+    MiuixSectionTitle("后台与安全")
+    MiuixCard {
+        val bgSummary = when {
+            rootInstalled && rootOutdated -> "守护版本落后于当前插件，请进入更新"
+            status.runtimeMode == RuntimeMode.ROOT_DAEMON -> "Root 系统级守护运行中 (PID ${status.pid})"
+            status.runtimeMode == RuntimeMode.HOST_KEEP_ALIVE -> "宿主前台保活 · 电池/mDNS 设置"
+            else -> "配置 Root 开机守护、前台保活与 mDNS 扫描"
+        }
+        MiuixArrowRow(
+            title = "后台运行与守护",
+            summary = bgSummary,
+            valueText = when {
+                rootInstalled && rootOutdated -> "待更新"
+                status.runtimeMode == RuntimeMode.ROOT_DAEMON -> "Root"
+                status.runtimeMode == RuntimeMode.HOST_KEEP_ALIVE -> "前台"
+                else -> null
+            },
+            valueColor = if (rootInstalled && rootOutdated) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = { onNavigate(BridgePage.BACKGROUND) },
+        )
+        MiuixDivider()
+        val unlockValue = when {
+            !saved.allowRemoteUnlock -> "已关闭"
+            saved.hasUnlockCredential -> if (status.runtimeMode == RuntimeMode.ROOT_DAEMON) "Root 本地" else "ADB 转发"
+            else -> "未设置"
+        }
+        val unlockSummary = when {
+            !saved.allowRemoteUnlock -> "已拒绝电脑远程解锁请求"
+            saved.hasUnlockCredential && saved.autoUnlockOnConnect -> "已保存锁屏密码 · 隧道连上时自动解锁"
+            saved.hasUnlockCredential -> "已保存锁屏密码 · 仅手动或脚本触发解锁"
+            else -> "录入锁屏 PIN / 密码后支持电脑端一键或自动解锁"
+        }
+        MiuixArrowRow(
+            title = "远程锁屏解锁",
+            summary = unlockSummary,
+            valueText = unlockValue,
+            valueColor = if (saved.allowRemoteUnlock && saved.hasUnlockCredential) Color(0xFF16A34A)
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = { onNavigate(BridgePage.UNLOCK) },
+        )
+    }
+
+    // 4. Group: Diagnostics
+    MiuixSectionTitle("诊断")
+    MiuixCard {
+        val latest = status.events.lastOrNull()
+        MiuixArrowRow(
+            title = "实时连接日志",
+            summary = latest?.let { "${it.time}  ${it.message}" } ?: "暂无连接事件记录",
+            valueText = "${status.events.size} 条",
+            onClick = { onNavigate(BridgePage.LOGS) },
+        )
+    }
+}
+
+@Composable
+private fun SavedProfilesSubpage(
     saved: BridgeSettings,
     connectedHost: String?,
     configStore: BridgeConfigStore,
@@ -762,137 +750,140 @@ private fun SavedProfilesCard(
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    if (saved.profiles.isEmpty() && saved.effectiveHosts.isEmpty()) {
+        MiuixCard {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("暂无已保存的电脑", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "已保存的电脑 (${saved.profiles.size.coerceAtLeast(1)})",
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    "返回概览页点击「配对新电脑」，粘贴电脑端 TBRIDGE1: 配对码即可添加。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (saved.effectiveHosts.size > 1) {
-                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-                        Text(
-                            "自动容灾 · ${saved.effectiveHosts.size} 地址",
-                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
             }
+        }
+        return
+    }
 
-            if (saved.profiles.size > 1) {
-                saved.profiles.forEach { profile ->
-                    val isActive = profile.id == saved.activeProfileId
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+    if (saved.profiles.isNotEmpty()) {
+        MiuixSectionTitle("已保存的电脑 (${saved.profiles.size})")
+        MiuixCard {
+            saved.profiles.forEachIndexed { index, profile ->
+                if (index > 0) MiuixDivider()
+                val isActive = profile.id == saved.activeProfileId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    profile.displayName + if (isActive) " · 当前" else "",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    profile.hosts.joinToString(" / ") + " :${profile.tunnelPort}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            Text(
+                                profile.displayName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isActive) {
+                                MiuixStatusBadge(label = "当前", positive = true)
                             }
-                            if (!isActive) {
-                                TextButton(
-                                    enabled = !working,
-                                    onClick = {
-                                        runChange("已切换到 ${profile.displayName}") {
-                                            configStore.selectProfile(profile.id)
-                                        }
-                                    },
-                                ) { Text("切换") }
-                            }
-                            TextButton(
-                                enabled = !working,
-                                onClick = {
-                                    runChange("已删除 ${profile.displayName}") {
-                                        configStore.deleteProfile(profile.id)
-                                    }
-                                },
-                            ) { Text("删除", color = MaterialTheme.colorScheme.error) }
                         }
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            }
-
-            Text(
-                "当前电脑候选地址（首选断连时自动按顺序切换）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            saved.effectiveHosts.forEachIndexed { idx, host ->
-                val isLive = connectedHost == host
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
                         Text(
-                            if (idx == 0) "主" else "备$idx",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isLive) Color(0xFF16A34A) else MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            host + if (isLive) " · 已命中" else "",
-                            modifier = Modifier.weight(1f),
+                            profile.hosts.joinToString(" / ") + " :${profile.tunnelPort}",
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!isActive) {
+                        TextButton(
+                            enabled = !working,
+                            onClick = {
+                                runChange("已切换到 ${profile.displayName}") {
+                                    configStore.selectProfile(profile.id)
+                                }
+                            },
+                        ) { Text("切换") }
+                    }
+                    TextButton(
+                        enabled = !working,
+                        onClick = {
+                            runChange("已删除 ${profile.displayName}") {
+                                configStore.deleteProfile(profile.id)
+                            }
+                        },
+                    ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+    }
+
+    if (saved.effectiveHosts.isNotEmpty()) {
+        MiuixSectionTitle("当前电脑候选地址（首选断连自动切换）")
+        MiuixCard {
+            saved.effectiveHosts.forEachIndexed { idx, host ->
+                if (idx > 0) MiuixDivider()
+                val isLive = connectedHost == host
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MiuixStatusBadge(
+                        label = if (idx == 0) "主" else "备$idx",
+                        positive = isLive || idx == 0,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            host,
+                            style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (idx > 0) {
-                            TextButton(
-                                enabled = !working,
-                                onClick = {
-                                    runChange("已设 $host 为首选地址") {
-                                        configStore.promoteHostInActive(host)
-                                    }
-                                },
-                            ) { Text("首选") }
+                        if (isLive) {
+                            Text(
+                                "当前已命中连接",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF16A34A),
+                            )
                         }
-                        if (saved.effectiveHosts.size > 1) {
-                            TextButton(
-                                enabled = !working,
-                                onClick = {
-                                    runChange("已移除地址 $host") {
-                                        configStore.removeHostFromActive(host)
-                                    }
-                                },
-                            ) { Text("移除") }
-                        }
+                    }
+                    if (idx > 0) {
+                        TextButton(
+                            enabled = !working,
+                            onClick = {
+                                runChange("已设 $host 为首选地址") {
+                                    configStore.promoteHostInActive(host)
+                                }
+                            },
+                        ) { Text("首选") }
+                    }
+                    if (saved.effectiveHosts.size > 1) {
+                        TextButton(
+                            enabled = !working,
+                            onClick = {
+                                runChange("已移除地址 $host") {
+                                    configStore.removeHostFromActive(host)
+                                }
+                            },
+                        ) { Text("移除") }
                     }
                 }
             }
-
+            MiuixDivider()
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -900,7 +891,7 @@ private fun SavedProfilesCard(
                     value = newHostInput,
                     onValueChange = { newHostInput = it },
                     enabled = !working,
-                    placeholder = { Text("添加备用 IP（如 192.168.8.100）") },
+                    placeholder = { Text("输入备用 IP（如 192.168.8.100）") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
@@ -916,11 +907,257 @@ private fun SavedProfilesCard(
                 ) { Text("添加") }
             }
         }
+        MiuixHintText("提示：单地址超时 4 秒后会自动以 300ms 间隔切换至下一个备用地址，熄屏时也由 Root 守护自动完成。")
     }
 }
 
 @Composable
-private fun UnlockSettingsCard(
+private fun ManualConfigSubpage(
+    saved: BridgeSettings,
+    pcHost: String,
+    onPcHostChange: (String) -> Unit,
+    tunnelPortText: String,
+    onTunnelPortChange: (String) -> Unit,
+    localAdbPortText: String,
+    onLocalAdbPortChange: (String) -> Unit,
+    deviceName: String,
+    onDeviceNameChange: (String) -> Unit,
+    tokenInput: String,
+    onTokenChange: (String) -> Unit,
+    tokenVisible: Boolean,
+    onToggleTokenVisible: () -> Unit,
+    certShaInput: String,
+    onCertShaChange: (String) -> Unit,
+    autoConnect: Boolean,
+    onAutoConnectChange: (Boolean) -> Unit,
+    onSave: () -> Unit,
+) {
+    MiuixSectionTitle("连接参数")
+    MiuixCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                value = pcHost,
+                onValueChange = onPcHostChange,
+                label = { Text("首选电脑 IP / Tailscale 地址") },
+                placeholder = { Text("例如 100.64.0.10 或 192.168.1.100") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = tunnelPortText,
+                    onValueChange = onTunnelPortChange,
+                    label = { Text("隧道端口") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = localAdbPortText,
+                    onValueChange = onLocalAdbPortChange,
+                    label = { Text("手机 ADB 端口") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            OutlinedTextField(
+                value = deviceName,
+                onValueChange = onDeviceNameChange,
+                label = { Text("设备显示名") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = tokenInput,
+                onValueChange = onTokenChange,
+                label = {
+                    Text(if (saved.hasToken) "配对令牌（已加密保存，留空保持不变）" else "配对令牌")
+                },
+                singleLine = true,
+                visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton(onClick = onToggleTokenVisible) {
+                        Text(if (tokenVisible) "隐藏" else "显示")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = certShaInput,
+                onValueChange = onCertShaChange,
+                label = { Text("电脑证书 SHA-256 指纹（防中间人攻击）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        MiuixDivider()
+        MiuixSwitchRow(
+            title = "启动 Theta 时自动连接",
+            summary = "进入 Theta 即自动建立反向隧道并保活重连",
+            checked = autoConnect,
+            onCheckedChange = onAutoConnectChange,
+        )
+    }
+    Button(
+        onClick = onSave,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("保存配置") }
+}
+
+@Composable
+private fun BackgroundSubpage(
+    status: BridgeStatusSnapshot,
+    saved: BridgeSettings,
+    rootAvailable: Boolean?,
+    rootInstalled: Boolean,
+    rootOutdated: Boolean,
+    batteryUnrestricted: Boolean,
+    keepAlive: Boolean,
+    busy: Boolean,
+    scanning: Boolean,
+    discovered: List<AdbMdnsService>,
+    onInstallDaemon: () -> Unit,
+    onStopDaemon: () -> Unit,
+    onUninstallDaemon: () -> Unit,
+    onToggleKeepAlive: (Boolean) -> Unit,
+    onScanMdns: () -> Unit,
+    onApplyMdnsPort: (Int) -> Unit,
+    onOpenBattery: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+) {
+    MiuixSectionTitle("Root 系统级开机守护")
+    MiuixCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    when (rootAvailable) {
+                        true -> "Root 可用"
+                        false -> "当前无 Root 权限"
+                        null -> "正在检测 Root…"
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                MiuixStatusBadge(
+                    label = when {
+                        status.runtimeMode == RuntimeMode.ROOT_DAEMON -> "运行中 PID ${status.pid}"
+                        rootInstalled -> "已安装未运行"
+                        else -> "未安装"
+                    },
+                    positive = status.runtimeMode == RuntimeMode.ROOT_DAEMON,
+                )
+            }
+            if (rootInstalled && rootOutdated) {
+                Text(
+                    "守护进程版本落后于当前插件，请点击下方「更新并重启守护」",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (rootAvailable == true) {
+                Button(
+                    onClick = onInstallDaemon,
+                    enabled = !busy && saved.isConfigured,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (rootInstalled) "更新并重启守护" else "安装并启用 Root 开机守护")
+                }
+                if (rootInstalled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onStopDaemon,
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("停止守护") }
+                        OutlinedButton(
+                            onClick = onUninstallDaemon,
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("卸载守护", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
+        }
+    }
+
+    MiuixSectionTitle("宿主机前台保活（无 Root 适用）")
+    MiuixCard {
+        MiuixSwitchRow(
+            title = "通过前台通知保持连接",
+            summary = "Root 守护独立运行；应用内连接由 Theta 宿主展示静音常驻通知防杀后台",
+            checked = keepAlive,
+            onCheckedChange = onToggleKeepAlive,
+        )
+        MiuixDivider()
+        MiuixArrowRow(
+            title = "电池优化设置",
+            summary = if (batteryUnrestricted) "已设为无限制" else "当前受省电策略限制，建议设为无限制",
+            valueText = if (batteryUnrestricted) "已优化" else "去设置",
+            onClick = onOpenBattery,
+        )
+        MiuixDivider()
+        MiuixArrowRow(
+            title = "通知与自启动设置",
+            summary = "允许常驻通知与后台自启动",
+            onClick = onOpenAppSettings,
+        )
+    }
+
+    MiuixSectionTitle("无线调试端口发现 (mDNS)")
+    MiuixCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onScanMdns,
+                enabled = !scanning,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (scanning) "正在扫描（约 5 秒）…" else "扫描本机无线调试端口")
+            }
+            discovered.forEach { service ->
+                MiuixDivider(insetStart = 0.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(service.serviceName, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${service.host}:${service.port} · ${if (service.isLocal) "本机" else "其他设备"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        enabled = service.isLocal,
+                        onClick = { onApplyMdnsPort(service.port) },
+                    ) { Text("应用端口") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnlockSubpage(
     saved: BridgeSettings,
     rootMode: Boolean,
     configStore: BridgeConfigStore,
@@ -961,24 +1198,35 @@ private fun UnlockSettingsCard(
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    MiuixSectionTitle("锁屏凭据（仅在手机端录入，保存后不回显）")
+    MiuixCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("远程解锁设置", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-                    Text(if (saved.hasUnlockCredential) "已保存锁屏密码" else "未设置",
-                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
-                }
+                Text(
+                    if (rootMode) "Root 本地解锁模式" else "宿主 TLS 转发模式",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                MiuixStatusBadge(
+                    label = if (saved.hasUnlockCredential) "已保存密码" else "未设置",
+                    positive = saved.hasUnlockCredential,
+                )
             }
             Text(
-                if (rootMode) "Root 守护：密码仅留本机本地解锁" else "宿主模式：解锁时经 TLS 加密隧道交由电脑 ADB 执行，不落盘",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (rootMode) "密码仅存放在本机 chmod 600 私有配置中，由 Root 守护本地直接解锁，全程不出手机。"
+                else "密码加密保存在 Theta Keystore 中；解锁时仅经 TLS 1.3 加密隧道传给已鉴权电脑内存执行后立即丢弃，绝不落盘。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it; error = null },
                 enabled = !updating,
-                placeholder = { Text("输入锁屏 PIN 或密码（保存后不回显）") },
+                placeholder = { Text("输入锁屏 PIN 或 ASCII 密码") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -987,62 +1235,79 @@ private fun UnlockSettingsCard(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
-            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            error?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = { update(clearField = true) { configStore.saveUnlockCredential(input) } },
-                    enabled = !updating && input.isNotEmpty(), modifier = Modifier.weight(1f),
+                    enabled = !updating && input.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
                 ) { Text("保存密码") }
                 OutlinedButton(
                     onClick = { update(clearField = true) { configStore.clearUnlockCredential() } },
-                    enabled = !updating && saved.hasUnlockCredential, modifier = Modifier.weight(1f),
+                    enabled = !updating && saved.hasUnlockCredential,
+                    modifier = Modifier.weight(1f),
                 ) { Text("清除密码") }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("允许电脑远程解锁", Modifier.weight(1f))
-                Switch(checked = saved.allowRemoteUnlock, enabled = !updating,
-                    onCheckedChange = { enabled -> update { configStore.setAllowRemoteUnlock(enabled) } })
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("隧道连上时自动解锁")
-                    Text("默认关闭；切网重连时会自动亮屏解锁，仅建议无人值守场景开启",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = saved.autoUnlockOnConnect, enabled = !updating,
-                    onCheckedChange = { enabled -> update { configStore.setAutoUnlockOnConnect(enabled) } })
-            }
         }
+    }
+
+    MiuixSectionTitle("触发策略")
+    MiuixCard {
+        MiuixSwitchRow(
+            title = "允许电脑远程解锁",
+            summary = "关闭后将拒绝电脑面板与脚本发起的一切锁屏/解锁请求",
+            checked = saved.allowRemoteUnlock,
+            enabled = !updating,
+            onCheckedChange = { enabled -> update { configStore.setAllowRemoteUnlock(enabled) } },
+        )
+        MiuixDivider()
+        MiuixSwitchRow(
+            title = "隧道连上时自动解锁",
+            summary = "默认关闭；切网重连时会自动亮屏解锁，仅建议无人值守场景开启",
+            checked = saved.autoUnlockOnConnect,
+            enabled = !updating,
+            onCheckedChange = { enabled -> update { configStore.setAutoUnlockOnConnect(enabled) } },
+        )
     }
 }
 
 @Composable
-private fun MetricChip(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+private fun LogsSubpage(events: List<BridgeLogEvent>) {
+    MiuixSectionTitle("最近连接事件 (${events.size})")
+    MiuixCard {
+        if (events.isEmpty()) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
+                text = "暂无连接记录",
+                modifier = Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        } else {
+            events.asReversed().forEachIndexed { idx, ev ->
+                if (idx > 0) MiuixDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = ev.time,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = ev.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ev.isError) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }
