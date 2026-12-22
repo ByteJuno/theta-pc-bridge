@@ -56,7 +56,7 @@ from protocol import (
     read_frame,
 )
 
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.3.0"
 KEYGUARD_COMMAND = (
     "dumpsys window 2>/dev/null | grep -m1 -E "
     "'mDreamingLockscreen=|isStatusBarKeyguard=|mShowingLockscreen='"
@@ -354,26 +354,49 @@ class BridgeServer:
                 srv.close()
                 await srv.wait_closed()
 
-    def pairing_entries(self, ips: list[tuple[str, str]] | None = None) -> list[dict[str, str]]:
+    def pairing_entries(self, ips: list[tuple[str, str]] | None = None) -> list[dict[str, Any]]:
         if ips is None:
             ips = discover_host_ips()
         if not ips:
             ips = [("Local", "127.0.0.1")]
-        return [
-            {
-                "label": label,
-                "host": ip,
-                "code": encode_pairing_code(
-                    host=ip,
-                    port=self.config.tunnel_port,
-                    token=self.config.token,
-                    cert_sha256=self.config.cert_sha256,
-                    adb_port=5555,
-                    pc_name=self.config.pc_name,
-                ),
-            }
-            for label, ip in ips
-        ]
+        routable_ips = [ip for label, ip in ips if label != "Virtual" and ip != "127.0.0.1"]
+        entries: list[dict[str, Any]] = []
+        if len(routable_ips) >= 2:
+            entries.append(
+                {
+                    "label": "多地址自动切换",
+                    "host": " / ".join(routable_ips[:3]) + (" ..." if len(routable_ips) > 3 else ""),
+                    "hosts": routable_ips,
+                    "code": encode_pairing_code(
+                        host=routable_ips[0],
+                        hosts=routable_ips,
+                        port=self.config.tunnel_port,
+                        token=self.config.token,
+                        cert_sha256=self.config.cert_sha256,
+                        adb_port=5555,
+                        pc_name=self.config.pc_name,
+                    ),
+                }
+            )
+        for label, ip in ips:
+            fallback_hosts = [ip, *[other for other in routable_ips if other != ip]] if label != "Virtual" else [ip]
+            entries.append(
+                {
+                    "label": label,
+                    "host": ip,
+                    "hosts": fallback_hosts,
+                    "code": encode_pairing_code(
+                        host=ip,
+                        hosts=fallback_hosts,
+                        port=self.config.tunnel_port,
+                        token=self.config.token,
+                        cert_sha256=self.config.cert_sha256,
+                        adb_port=5555,
+                        pc_name=self.config.pc_name,
+                    ),
+                }
+            )
+        return entries
 
     def status_snapshot(self, ips: list[tuple[str, str]] | None = None) -> dict[str, Any]:
         sess = self.active_session if (self.active_session and not self.active_session.closed) else None

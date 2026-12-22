@@ -21,11 +21,25 @@ public final class BridgeEngine implements AutoCloseable {
     public interface Listener { void changed(JSONObject status); }
     public static final class Config {
         public final String pcHost, deviceName, token, certSha256;
+        public final List<String> pcHosts;
         public final int tunnelPort, localAdbPort;
         public final String unlockCredential;
         public final boolean allowRemoteUnlock, autoUnlockOnConnect;
         public Config(JSONObject json) throws Exception {
-            pcHost = json.getString("pcHost");
+            List<String> parsedHosts = new ArrayList<>();
+            JSONArray rawHosts = json.optJSONArray("pcHosts");
+            if (rawHosts != null) {
+                for (int i = 0; i < rawHosts.length(); i++) {
+                    String h = rawHosts.optString(i, "").trim();
+                    if (!h.isEmpty() && !parsedHosts.contains(h)) parsedHosts.add(h);
+                }
+            }
+            String primary = json.optString("pcHost", "").trim();
+            if (!primary.isEmpty()) {
+                if (!parsedHosts.contains(primary)) parsedHosts.add(0, primary);
+            }
+            pcHosts = Collections.unmodifiableList(parsedHosts);
+            pcHost = pcHosts.isEmpty() ? "" : pcHosts.get(0);
             tunnelPort = json.getInt("tunnelPort");
             localAdbPort = json.getInt("localAdbPort");
             deviceName = json.getString("deviceName");
@@ -34,13 +48,17 @@ public final class BridgeEngine implements AutoCloseable {
             unlockCredential = json.opt("unlockCredential") instanceof String ? json.optString("unlockCredential") : "";
             allowRemoteUnlock = Boolean.TRUE.equals(json.opt("allowRemoteUnlock"));
             autoUnlockOnConnect = Boolean.TRUE.equals(json.opt("autoUnlockOnConnect"));
-            if (pcHost.trim().isEmpty() || token.isEmpty() || tunnelPort < 1 || tunnelPort > 65535
+            if (pcHost.isEmpty() || token.isEmpty() || tunnelPort < 1 || tunnelPort > 65535
                     || localAdbPort < 1 || localAdbPort > 65535 || !certSha256.matches("[a-fA-F0-9]{64}"))
                 throw new IllegalArgumentException("Invalid bridge configuration");
         }
         public JSONObject toJson() {
             JSONObject j = new JSONObject();
-            put(j, "pcHost", pcHost); put(j, "tunnelPort", tunnelPort);
+            put(j, "pcHost", pcHost);
+            JSONArray hostsJson = new JSONArray();
+            for (String h : pcHosts) hostsJson.put(h);
+            put(j, "pcHosts", hostsJson);
+            put(j, "tunnelPort", tunnelPort);
             put(j, "localAdbPort", localAdbPort); put(j, "deviceName", deviceName);
             put(j, "token", token); put(j, "certSha256", certSha256);
             put(j, "unlockCredential", unlockCredential);
@@ -71,6 +89,9 @@ public final class BridgeEngine implements AutoCloseable {
         this.unlockMode = config.allowRemoteUnlock && !config.unlockCredential.isEmpty() ? unlockMode : "disabled";
         addCapabilities(status);
         put(status, "phase", "DISCONNECTED"); put(status, "pcHost", config.pcHost);
+        JSONArray hostsJson = new JSONArray();
+        for (String h : config.pcHosts) hostsJson.put(h);
+        put(status, "pcHosts", hostsJson);
         put(status, "tunnelPort", config.tunnelPort); put(status, "pcName", "");
         put(status, "pcLocalAdbPort", 18583); put(status, "phoneLocalAdbPort", config.localAdbPort);
         put(status, "pcAdbState", "disconnected"); put(status, "localAdbProbe", "UNKNOWN");
@@ -151,15 +172,23 @@ public final class BridgeEngine implements AutoCloseable {
         });
     }
     private void loop() {
-        int attempt = 0; long backoff = 1500;
+        int attempt = 0;
+        int hostIndex = 0;
+        long backoff = 1500;
+        final int hostCount = config.pcHosts.size();
         try {
             while (running) {
                 final int n = ++attempt;
-                change(j -> { put(j, "phase", n == 1 ? "CONNECTING" : "RECONNECTING"); put(j, "reconnectAttempt", n); });
-                event("正在建立 TLS 隧道 → " + config.pcHost + ":" + config.tunnelPort, false);
+                final String targetHost = config.pcHosts.get(hostIndex);
+                change(j -> {
+                    put(j, "phase", n == 1 ? "CONNECTING" : "RECONNECTING");
+                    put(j, "pcHost", targetHost);
+                    put(j, "reconnectAttempt", n);
+                });
+                event("正在建立 TLS 隧道 → " + targetHost + ":" + config.tunnelPort, false);
                 long started = System.currentTimeMillis();
                 try {
-                    session();
+                    session(targetHost);
                     if (!running) break;
                     throw new EOFException("电脑端关闭了连接");
                 } catch (Exception e) {
@@ -171,8 +200,20 @@ public final class BridgeEngine implements AutoCloseable {
                     change(j -> put(j, "lastError", message)); event(message, true);
                     if (auth) break;
                 }
-                if (System.currentTimeMillis() - started > 30000) { backoff = 1500; attempt = 0; }
-                Thread.sleep(backoff); backoff = Math.min(backoff * 2, 15000);
+                if (System.currentTimeMillis() - started > 30000) {
+                    backoff = 1500;
+                    attempt = 0;
+                    // Keep hostIndex on the last working host for a quick first retry.
+                } else if (hostCount > 1) {
+                    hostIndex = (hostIndex + 1) % hostCount;
+                    if (hostIndex != 0) {
+                        // Quickly fail over to the next candidate host in the same round.
+                        Thread.sleep(300);
+                        continue;
+                    }
+                }
+                Thread.sleep(backoff);
+                backoff = Math.min(backoff * 2, 15000);
             }
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
@@ -182,7 +223,7 @@ public final class BridgeEngine implements AutoCloseable {
         }
     }
 
-    private void session() throws Exception {
+    private void session(String targetHost) throws Exception {
         // The abstract socket name is shared by the host and root process. Even an external
         // boot-script start cannot open a second TLS connection during the 2s status handoff.
         Object ownership = null;
@@ -196,13 +237,13 @@ public final class BridgeEngine implements AutoCloseable {
                 }
             }
         } catch (ClassNotFoundException ignored) { /* Desktop JVM protocol tests. */ }
-        try { sessionOwned(); }
+        try { sessionOwned(targetHost); }
         finally {
             if (ownership != null) ownership.getClass().getMethod("close").invoke(ownership);
         }
     }
 
-    private void sessionOwned() throws Exception {
+    private void sessionOwned(String targetHost) throws Exception {
         if (!running) return;
         SSLContext tls = SSLContext.getInstance("TLSv1.3");
         byte[] pin = new byte[32];
@@ -226,7 +267,8 @@ public final class BridgeEngine implements AutoCloseable {
             if (!running) return;
             socket.setEnabledProtocols(new String[]{"TLSv1.3"});
             socket.setTcpNoDelay(true); socket.setSoTimeout(20000);
-            socket.connect(new InetSocketAddress(config.pcHost, config.tunnelPort), 8000);
+            int connectTimeoutMs = config.pcHosts.size() > 1 ? 4000 : 8000;
+            socket.connect(new InetSocketAddress(targetHost, config.tunnelPort), connectTimeoutMs);
             socket.startHandshake();
             DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             OutputStream output = socket.getOutputStream(); Object writeLock = new Object();
@@ -251,7 +293,7 @@ public final class BridgeEngine implements AutoCloseable {
                 put(j, "reconnectAttempt", 0); put(j, "lastError", JSONObject.NULL);
                 put(j, "localAdbProbe", probe(config.localAdbPort) ? "REACHABLE" : "UNREACHABLE");
             });
-            event("已建立 TLS 1.3 加密隧道", false);
+            event("已建立 TLS 1.3 加密隧道 (" + targetHost + ")", false);
             heartbeat.scheduleAtFixedRate(() -> {
                 try {
                     JSONObject extra = new JSONObject(); put(extra, "rttMs", snapshot().optInt("rttMs", 0));

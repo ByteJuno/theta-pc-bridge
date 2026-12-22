@@ -60,7 +60,22 @@ private class PcBridgeStatusTool(
             put("unlockConfigured", settings.hasUnlockCredential)
             put("allowRemoteUnlock", settings.allowRemoteUnlock)
             put("autoUnlockOnConnect", settings.autoUnlockOnConnect)
+            put("activeProfileId", settings.activeProfileId)
+            put("savedProfileCount", settings.profiles.size)
             put("pcHost", s.pcHost.ifBlank { settings.pcHost })
+            put("pcHosts", buildJsonArray {
+                settings.effectiveHosts.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+            })
+            put("savedProfiles", buildJsonArray {
+                settings.profiles.forEach { p ->
+                    add(buildJsonObject {
+                        put("id", p.id)
+                        put("name", p.displayName)
+                        put("hosts", buildJsonArray { p.hosts.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                        put("active", p.id == settings.activeProfileId)
+                    })
+                }
+            })
             put("tunnelPort", s.tunnelPort)
             put("pcName", s.pcName)
             put("pcLocalAdbPort", s.pcLocalAdbPort)
@@ -107,8 +122,13 @@ private class PcBridgeControlTool(
                     put("enum", buildJsonArray {
                         add(kotlinx.serialization.json.JsonPrimitive("connect"))
                         add(kotlinx.serialization.json.JsonPrimitive("disconnect"))
+                        add(kotlinx.serialization.json.JsonPrimitive("switch_profile"))
                     })
-                    put("description", "Action to perform: 'connect' or 'disconnect'.")
+                    put("description", "Action to perform: 'connect', 'disconnect', or 'switch_profile'.")
+                }
+                putJsonObject("profile") {
+                    put("type", "string")
+                    put("description", "Profile ID or PC name when action is 'switch_profile'.")
                 }
             }
             put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("action")) })
@@ -138,8 +158,33 @@ private class PcBridgeControlTool(
                 ToolResult(text = if (running) "Root 守护仍在运行：${client.status.value.lastError.orEmpty()}" else "已断开 PC Bridge 加密隧道。",
                     isError = running, effect = if (running) ToolEffect.NONE else ToolEffect.APPLIED)
             }
+            "switch_profile" -> {
+                val query = args["profile"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val profiles = configStore.load().profiles
+                val target = profiles.firstOrNull {
+                    it.id.equals(query, ignoreCase = true) ||
+                        it.name.equals(query, ignoreCase = true) ||
+                        it.primaryHost.equals(query, ignoreCase = true)
+                }
+                if (target == null) {
+                    val names = profiles.joinToString(", ") { "${it.displayName}(${it.id})" }.ifBlank { "无" }
+                    return ToolResult(
+                        text = "未找到电脑配置 \"$query\"，已保存的配置：$names",
+                        isError = true,
+                        effect = ToolEffect.NONE,
+                    )
+                }
+                configStore.selectProfile(target.id)
+                client.configChanged().join()
+                val error = client.status.value.lastError
+                ToolResult(
+                    text = error ?: "已切换到电脑 ${target.displayName}（候选地址：${target.hosts.joinToString(" / ")}）",
+                    isError = error != null,
+                    effect = if (error == null) ToolEffect.APPLIED else ToolEffect.NONE,
+                )
+            }
             else -> ToolResult(
-                text = "不支持的操作: $action（仅支持 connect / disconnect）",
+                text = "不支持的操作: $action（仅支持 connect / disconnect / switch_profile）",
                 isError = true,
                 effect = ToolEffect.NONE,
             )

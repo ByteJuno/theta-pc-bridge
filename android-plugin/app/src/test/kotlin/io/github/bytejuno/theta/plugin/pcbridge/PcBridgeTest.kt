@@ -445,6 +445,124 @@ class PcBridgeTest {
     }
 
     @Test
+    fun multiProfileAndMultiHostMergeSwitchPromoteAndDelete() {
+        val prefs = MemoryPrefs()
+        val secrets = MemorySecrets()
+        val store = BridgeConfigStore(prefs, secrets)
+
+        val certA = "a".repeat(64)
+        val certB = "b".repeat(64)
+        val tokenA = "tokA".repeat(8)
+        val tokenB = "tokB".repeat(8)
+
+        fun pairingCode(host: String, hosts: List<String>, token: String, cert: String, pc: String): String {
+            val payload = JSONObject().apply {
+                put("v", 1); put("host", host); put("hosts", org.json.JSONArray(hosts))
+                put("port", 18584); put("token", token); put("sha256", cert); put("adbPort", 5555); put("pc", pc)
+            }.toString()
+            return PAIRING_PREFIX + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payload.encodeToByteArray())
+        }
+
+        // 1. Pair PC-A with Tailscale + LAN hosts
+        val s1 = store.applyPairingCode(pairingCode("100.64.0.1", listOf("100.64.0.1", "192.168.1.10"), tokenA, certA, "PC-A"))
+        assertEquals(1, s1.profiles.size)
+        assertEquals(listOf("100.64.0.1", "192.168.1.10"), s1.effectiveHosts)
+        assertEquals(tokenA, store.token())
+
+        // 2. Pair same PC-A again with a new Wi-Fi LAN IP -> merges into same profile, no duplicate!
+        val s2 = store.applyPairingCode(pairingCode("10.18.129.235", listOf("10.18.129.235"), tokenA, certA, "PC-A"))
+        assertEquals(1, s2.profiles.size)
+        assertEquals(listOf("10.18.129.235", "100.64.0.1", "192.168.1.10"), s2.effectiveHosts)
+
+        // 3. Pair a second PC (PC-B, different cert) -> creates a second profile while preserving PC-A
+        val s3 = store.applyPairingCode(pairingCode("100.64.0.2", listOf("100.64.0.2"), tokenB, certB, "PC-B"))
+        assertEquals(2, s3.profiles.size)
+        assertEquals("PC-B", s3.pcNameHint)
+        assertEquals(tokenB, store.token())
+
+        // 4. Switch back to PC-A, add/promote/remove backup host
+        val idA = profileIdForCert(certA)
+        val s4 = store.selectProfile(idA)
+        assertEquals("PC-A", s4.pcNameHint)
+        assertEquals(tokenA, store.token())
+        val s5 = store.addHostToActive("192.168.8.100")
+        assertTrue(s5.effectiveHosts.contains("192.168.8.100"))
+        val s6 = store.promoteHostInActive("100.64.0.1")
+        assertEquals("100.64.0.1", s6.pcHost)
+        val s7 = store.removeHostFromActive("192.168.1.10")
+        assertFalse(s7.effectiveHosts.contains("192.168.1.10"))
+
+        // 5. Delete PC-A -> automatically selects remaining PC-B
+        val s8 = store.deleteProfile(idA)
+        assertEquals(1, s8.profiles.size)
+        assertEquals("PC-B", s8.pcNameHint)
+        assertEquals(tokenB, store.token())
+    }
+
+    @Test
+    fun bridgeEngineFailsOverAutomaticallyToNextReachableHost() = runBlocking {
+        val serverScript = File("../../../pc/bridge_server.py").canonicalFile
+        val resolvedScript = if (serverScript.isFile) serverScript else File("../../pc/bridge_server.py").canonicalFile
+        assumeTrue("PC bridge_server.py not found", resolvedScript.isFile)
+
+        val stateDir = Files.createTempDirectory("theta-bridge-failover").toFile()
+        val tunnelPort = ServerSocket(0).use { it.localPort }
+        val localAdbPort = ServerSocket(0).use { it.localPort }
+        val webPort = ServerSocket(0).use { it.localPort }
+        val proc = ProcessBuilder(
+            "python", resolvedScript.absolutePath,
+            "--tunnel-host", "127.0.0.1",
+            "--tunnel-port", tunnelPort.toString(),
+            "--adb-port", localAdbPort.toString(),
+            "--web-port", webPort.toString(),
+            "--state-dir", stateDir.absolutePath,
+            "--no-adb",
+        ).redirectErrorStream(true).start()
+        var engine: BridgeEngine? = null
+        try {
+            val deadline = System.currentTimeMillis() + 10_000
+            var certSha = ""
+            var token = ""
+            while (System.currentTimeMillis() < deadline) {
+                val cfgFile = File(stateDir, "config.json")
+                if (cfgFile.isFile) {
+                    val statusText = runCatching {
+                        java.net.URL("http://127.0.0.1:$webPort/api/status").readText()
+                    }.getOrNull()
+                    if (statusText != null) {
+                        certSha = JSONObject(statusText).getString("certSha256")
+                        token = JSONObject(cfgFile.readText()).getString("token")
+                        break
+                    }
+                }
+                delay(100)
+            }
+            assertTrue("PC server did not start", certSha.length == 64 && token.isNotEmpty())
+            val settings = BridgeSettings(
+                pcHost = "unreachable.invalid",
+                pcHosts = listOf("unreachable.invalid", "127.0.0.1"),
+                tunnelPort = tunnelPort,
+                localAdbPort = 5555,
+                hasToken = true,
+                certSha256 = certSha,
+            )
+            engine = BridgeEngine(daemonConfig(settings, token, certSha), null)
+            engine.start()
+            val connDeadline = System.currentTimeMillis() + 12_000
+            while (System.currentTimeMillis() < connDeadline && engine.snapshot().optString("phase") != "CONNECTED") {
+                delay(100)
+            }
+            val snap = engine.snapshot()
+            assertEquals("CONNECTED", snap.getString("phase"))
+            assertEquals("127.0.0.1", snap.getString("pcHost"))
+        } finally {
+            engine?.close()
+            proc.destroyForcibly().waitFor()
+            stateDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rootDaemonOutdatedCheckAndSyncRefreshStaleApk() {
         val tempDir = Files.createTempDirectory("pcbridge-root-sync").toFile()
         try {

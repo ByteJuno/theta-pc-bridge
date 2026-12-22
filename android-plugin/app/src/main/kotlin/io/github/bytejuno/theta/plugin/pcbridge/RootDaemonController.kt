@@ -276,7 +276,10 @@ internal fun daemonConfig(
     autoUnlockOnConnect: Boolean = settings.autoUnlockOnConnect,
 ): BridgeEngine.Config =
     BridgeEngine.Config(JSONObject().apply {
-        put("pcHost", settings.pcHost); put("tunnelPort", settings.tunnelPort)
+        val hosts = settings.effectiveHosts
+        put("pcHost", hosts.firstOrNull().orEmpty())
+        put("pcHosts", org.json.JSONArray(hosts))
+        put("tunnelPort", settings.tunnelPort)
         put("localAdbPort", settings.localAdbPort); put("deviceName", settings.deviceName)
         put("token", token); put("certSha256", certSha256)
         put("unlockCredential", unlockCredential)

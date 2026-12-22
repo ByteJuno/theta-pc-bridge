@@ -237,9 +237,14 @@ async function refresh() {
 
     const pairList = document.getElementById('pairList');
     pairList.innerHTML = '';
-    (d.pairingCodes || []).forEach(item => {
+    (d.pairingCodes || []).forEach((item, idx) => {
       const row = document.createElement('div'); row.className = 'code-box';
-      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = item.label + ' · ' + item.host;
+      const tag = document.createElement('span'); tag.className = 'tag';
+      tag.textContent = item.label + ' · ' + item.host;
+      if (idx === 0 && item.hosts && item.hosts.length > 1) {
+        tag.style.background = 'rgba(34,197,94,.18)';
+        tag.style.color = '#86efac';
+      }
       const code = document.createElement('span'); code.className = 'code-text'; code.textContent = item.code;
       const btn = document.createElement('button'); btn.textContent = '复制配对码';
       btn.onclick = () => copyText(item.code, item.label);

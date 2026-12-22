@@ -562,6 +562,33 @@ class BridgeServerTest(unittest.IsolatedAsyncioTestCase):
             f"Expected stale adb disconnect on tunnel close, got {calls}",
         )
 
+    def test_multi_host_pairing_code_and_entries(self) -> None:
+        code = encode_pairing_code(
+            host="100.64.0.12",
+            hosts=["100.64.0.12", "192.168.1.50", "100.64.0.12"],
+            port=18584,
+            token=self.config.token,
+            cert_sha256=self.config.cert_sha256,
+            adb_port=5555,
+            pc_name="MY-PC",
+        )
+        decoded = decode_pairing_code(code)
+        self.assertEqual(decoded["host"], "100.64.0.12")
+        self.assertEqual(decoded["hosts"], ["100.64.0.12", "192.168.1.50"])
+
+        entries = self.server.pairing_entries([
+            ("Tailscale", "100.64.0.12"),
+            ("LAN", "10.18.129.235"),
+            ("Virtual", "198.18.0.1"),
+        ])
+        self.assertEqual(entries[0]["label"], "多地址自动切换")
+        self.assertEqual(entries[0]["hosts"], ["100.64.0.12", "10.18.129.235"])
+        top_decoded = decode_pairing_code(entries[0]["code"])
+        self.assertEqual(top_decoded["hosts"], ["100.64.0.12", "10.18.129.235"])
+        # Individual LAN entry prioritizes LAN first while keeping Tailscale as failover.
+        lan_entry = next(e for e in entries if e["label"] == "LAN")
+        self.assertEqual(decode_pairing_code(lan_entry["code"])["hosts"], ["10.18.129.235", "100.64.0.12"])
+
 
 def load_phone_module():
     path = Path(__file__).resolve().parents[2] / "android-lab" / "phone.py"

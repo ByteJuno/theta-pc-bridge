@@ -153,9 +153,17 @@ def build_server_ssl_context(config: BridgeConfig) -> ssl.SSLContext:
 
 
 def discover_host_ips() -> list[tuple[str, str]]:
-    """Return candidate (label, ip) pairs for Tailscale and LAN interfaces."""
-    candidates: list[tuple[str, str]] = []
+    """Return candidate (label, ip) pairs ordered for fast failover: Tailscale -> primary LAN -> other LAN -> virtual/public."""
+    candidates: list[tuple[int, str, str]] = []
     seen: set[str] = set()
+    primary_lan_ip: str | None = None
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            primary_lan_ip = s.getsockname()[0]
+    except OSError:
+        pass
 
     def add(ip_str: str) -> None:
         if ip_str in seen or ip_str.startswith("127.") or ip_str.startswith("169.254."):
@@ -166,12 +174,18 @@ def discover_host_ips() -> list[tuple[str, str]]:
             return
         seen.add(ip_str)
         if ip_obj in ipaddress.IPv4Network("100.64.0.0/10"):
-            label = "Tailscale"
+            label, priority = "Tailscale", 0
+        elif ip_str == primary_lan_ip:
+            label, priority = "LAN", 1
+        elif ip_obj in ipaddress.IPv4Network("198.18.0.0/15"):
+            label, priority = "Virtual", 4
+        elif ip_obj in ipaddress.IPv4Network("192.168.0.0/16") or ip_obj in ipaddress.IPv4Network("10.0.0.0/8"):
+            label, priority = "LAN", 2
         elif ip_obj.is_private:
-            label = "LAN"
+            label, priority = "LAN", 3
         else:
-            label = "Public"
-        candidates.append((label, ip_str))
+            label, priority = "Public", 5
+        candidates.append((priority, label, ip_str))
 
     # Include Tailscale IPv4 directly if tailscale CLI is installed
     ts_exe = shutil.which("tailscale")
@@ -185,12 +199,8 @@ def discover_host_ips() -> list[tuple[str, str]]:
         except Exception:
             pass
 
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            add(s.getsockname()[0])
-    except OSError:
-        pass
+    if primary_lan_ip:
+        add(primary_lan_ip)
 
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
@@ -198,10 +208,8 @@ def discover_host_ips() -> list[tuple[str, str]]:
     except OSError:
         pass
 
-    # Prefer Tailscale first, then LAN, then Public
-    order = {"Tailscale": 0, "LAN": 1, "Public": 2}
-    candidates.sort(key=lambda item: (order.get(item[0], 9), item[1]))
-    return candidates
+    candidates.sort(key=lambda item: (item[0], item[2]))
+    return [(label, ip_str) for _, label, ip_str in candidates]
 
 
 def encode_pairing_code(
@@ -211,16 +219,24 @@ def encode_pairing_code(
     cert_sha256: str,
     adb_port: int = 5555,
     pc_name: str = "",
+    hosts: list[str] | None = None,
 ) -> str:
-    payload = {
+    deduped_hosts: list[str] = []
+    for candidate in [host, *(hosts or [])]:
+        clean = candidate.strip()
+        if clean and clean not in deduped_hosts:
+            deduped_hosts.append(clean)
+    payload: dict[str, Any] = {
         "v": 1,
-        "host": host,
+        "host": deduped_hosts[0] if deduped_hosts else host,
         "port": port,
         "token": token,
         "sha256": cert_sha256,
         "adbPort": adb_port,
         "pc": pc_name,
     }
+    if len(deduped_hosts) > 1:
+        payload["hosts"] = deduped_hosts
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     return PAIRING_PREFIX + encoded

@@ -184,14 +184,17 @@ internal fun BridgeSettingsScreen(
                             )
                             val subtitle = when (status.phase) {
                                 ConnectionPhase.CONNECTED -> {
-                                    val pc = status.pcName.ifBlank { status.pcHost }
-                                    "$pc · 127.0.0.1:${status.pcLocalAdbPort}"
+                                    val pc = status.pcName.ifBlank { saved.pcNameHint.ifBlank { status.pcHost } }
+                                    val via = status.pcHost.takeIf { it.isNotBlank() && it != pc }?.let { " ($it)" }.orEmpty()
+                                    "$pc$via · 127.0.0.1:${status.pcLocalAdbPort}"
                                 }
                                 ConnectionPhase.CONNECTING, ConnectionPhase.RECONNECTING ->
                                     "${status.pcHost}:${status.tunnelPort}"
                                 else ->
-                                    if (saved.isConfigured) "目标 ${saved.pcHost}:${saved.tunnelPort}"
-                                    else "请先粘贴电脑端配对码"
+                                    if (saved.isConfigured) {
+                                        val extra = if (saved.effectiveHosts.size > 1) " (+${saved.effectiveHosts.size - 1} 备用)" else ""
+                                        "目标 ${saved.pcHost}:${saved.tunnelPort}$extra"
+                                    } else "请先粘贴电脑端配对码"
                             }
                             Text(
                                 text = subtitle,
@@ -371,6 +374,20 @@ internal fun BridgeSettingsScreen(
             }
         }
 
+        // 1.5 Saved Computers & Multi-Host Failover Card
+        if (saved.profiles.isNotEmpty() || saved.effectiveHosts.isNotEmpty()) {
+            SavedProfilesCard(
+                saved = saved,
+                connectedHost = if (status.phase == ConnectionPhase.CONNECTED) status.pcHost else null,
+                configStore = configStore,
+                client = client,
+                onUpdated = { updated, message, isError ->
+                    syncFields(updated)
+                    if (message != null) showFeedback(message, isError)
+                },
+            )
+        }
+
         // 2. One-Paste Pairing Card
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -386,7 +403,7 @@ internal fun BridgeSettingsScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "从电脑端状态面板复制配对码，粘贴后即可导入地址、令牌和证书指纹。",
+                    text = "从电脑端状态面板复制配对码，同电脑自动合并多地址，新电脑将自动新增独立配置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -412,7 +429,10 @@ internal fun BridgeSettingsScreen(
                                     syncFields(updated)
                                     client.configChanged().join()
                                     pairingInput = ""
-                                    showFeedback("配对成功，正在连接 ${updated.pcHost}:${updated.tunnelPort}")
+                                    val hostSummary = if (updated.effectiveHosts.size > 1) {
+                                        "${updated.pcHost} 等 ${updated.effectiveHosts.size} 个地址"
+                                    } else "${updated.pcHost}:${updated.tunnelPort}"
+                                    showFeedback("配对成功，正在连接 $hostSummary")
                                     val after = client.status.value
                                     if (after.runtimeMode != RuntimeMode.ROOT_DAEMON && after.phase == ConnectionPhase.DISCONNECTED) {
                                         client.connect()
@@ -710,6 +730,192 @@ internal fun BridgeSettingsScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun SavedProfilesCard(
+    saved: BridgeSettings,
+    connectedHost: String?,
+    configStore: BridgeConfigStore,
+    client: BridgeTunnelClient,
+    onUpdated: (BridgeSettings, String?, Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var newHostInput by remember { mutableStateOf("") }
+    var working by remember { mutableStateOf(false) }
+
+    fun runChange(successMessage: String, block: () -> BridgeSettings) {
+        if (working) return
+        working = true
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { block() }
+                client.configChanged().join()
+                val err = client.status.value.lastError
+                onUpdated(updated, err ?: successMessage, err != null)
+            } catch (e: Exception) {
+                onUpdated(saved, e.message ?: "操作失败", true)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "已保存的电脑 (${saved.profiles.size.coerceAtLeast(1)})",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (saved.effectiveHosts.size > 1) {
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text(
+                            "自动容灾 · ${saved.effectiveHosts.size} 地址",
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+
+            if (saved.profiles.size > 1) {
+                saved.profiles.forEach { profile ->
+                    val isActive = profile.id == saved.activeProfileId
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    profile.displayName + if (isActive) " · 当前" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    profile.hosts.joinToString(" / ") + " :${profile.tunnelPort}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (!isActive) {
+                                TextButton(
+                                    enabled = !working,
+                                    onClick = {
+                                        runChange("已切换到 ${profile.displayName}") {
+                                            configStore.selectProfile(profile.id)
+                                        }
+                                    },
+                                ) { Text("切换") }
+                            }
+                            TextButton(
+                                enabled = !working,
+                                onClick = {
+                                    runChange("已删除 ${profile.displayName}") {
+                                        configStore.deleteProfile(profile.id)
+                                    }
+                                },
+                            ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            }
+
+            Text(
+                "当前电脑候选地址（首选断连时自动按顺序切换）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            saved.effectiveHosts.forEachIndexed { idx, host ->
+                val isLive = connectedHost == host
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            if (idx == 0) "主" else "备$idx",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isLive) Color(0xFF16A34A) else MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            host + if (isLive) " · 已命中" else "",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (idx > 0) {
+                            TextButton(
+                                enabled = !working,
+                                onClick = {
+                                    runChange("已设 $host 为首选地址") {
+                                        configStore.promoteHostInActive(host)
+                                    }
+                                },
+                            ) { Text("首选") }
+                        }
+                        if (saved.effectiveHosts.size > 1) {
+                            TextButton(
+                                enabled = !working,
+                                onClick = {
+                                    runChange("已移除地址 $host") {
+                                        configStore.removeHostFromActive(host)
+                                    }
+                                },
+                            ) { Text("移除") }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = newHostInput,
+                    onValueChange = { newHostInput = it },
+                    enabled = !working,
+                    placeholder = { Text("添加备用 IP（如 192.168.8.100）") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    enabled = !working && newHostInput.isNotBlank(),
+                    onClick = {
+                        val candidate = newHostInput.trim()
+                        newHostInput = ""
+                        runChange("已添加备用地址 $candidate") {
+                            configStore.addHostToActive(candidate)
+                        }
+                    },
+                ) { Text("添加") }
+            }
+        }
     }
 }
 

@@ -241,7 +241,14 @@ internal class BridgeTunnelClient(
     fun configChanged(): Job = action {
         val active = engine != null
         stopLocal()
-        daemon?.syncConfigAndRestartIfInstalled(configStore.load(), configStore.token(), configStore.certSha256(), configStore.unlockCredential())
+        val settings = configStore.load()
+        if (!settings.isConfigured) {
+            desired = false
+            daemon?.stopDaemon()
+            _status.value = BridgeStatusSnapshot()
+            return@action
+        }
+        daemon?.syncConfigAndRestartIfInstalled(settings, configStore.token(), configStore.certSha256(), configStore.unlockCredential())
         val root = daemon?.readDaemonStatus()
         if (root != null) { desired = true; adoptRoot(root); startMonitor() }
         else if (active || desired) startLocal()
