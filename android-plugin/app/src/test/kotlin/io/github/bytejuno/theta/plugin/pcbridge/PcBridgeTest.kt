@@ -445,6 +445,57 @@ class PcBridgeTest {
     }
 
     @Test
+    fun rootDaemonOutdatedCheckAndSyncRefreshStaleApk() {
+        val tempDir = Files.createTempDirectory("pcbridge-root-sync").toFile()
+        try {
+            val currentApk = File(tempDir, "plugin-v121.apk").apply { writeText("new-apk-bytes") }
+            val currentHash = RootDaemonController.sha256Hex(currentApk)
+            val staleHash = "0".repeat(64)
+            var installedHash = staleHash
+            val commands = mutableListOf<String>()
+            val context = object : android.content.ContextWrapper(null) {
+                override fun getCacheDir(): File = tempDir
+            }
+            val now = System.currentTimeMillis()
+            val statusJson = JSONObject().apply {
+                put("phase", "CONNECTED")
+                put("pid", 4242)
+                put("updatedAtMs", now)
+            }.toString()
+            val controller = RootDaemonController(
+                appContext = context,
+                commandRunner = { cmd, _ ->
+                    commands.add(cmd)
+                    when {
+                        cmd == "id" -> "uid=0(root)"
+                        cmd.startsWith("sha256sum ") -> "$installedHash  /data/adb/theta-pc-bridge/plugin.apk"
+                        cmd.startsWith("cat /data/adb/theta-pc-bridge/status.json") -> statusJson
+                        cmd.contains("plugin.apk.tmp") -> {
+                            installedHash = currentHash
+                            ""
+                        }
+                        else -> ""
+                    }
+                },
+                apkResolver = { currentApk },
+            )
+            assertTrue(controller.isDaemonOutdated())
+            val settings = BridgeSettings(pcHost = "100.64.0.10", hasToken = true, certSha256 = "a".repeat(64))
+            controller.syncConfigAndRestartIfInstalled(settings, "t".repeat(32), "a".repeat(64), "123456")
+            assertTrue("Expected outdated APK to be copied atomically", commands.any { it.contains("plugin.apk.tmp") })
+            assertTrue("Expected config.json to be written atomically", commands.any { it.contains("config.json.tmp") })
+            assertFalse(controller.isDaemonOutdated())
+
+            commands.clear()
+            controller.syncConfigAndRestartIfInstalled(settings, "t".repeat(32), "a".repeat(64), "123456")
+            assertFalse("Up-to-date APK should not be re-copied", commands.any { it.contains("plugin.apk.tmp") })
+            assertTrue("config.json should still sync", commands.any { it.contains("config.json.tmp") })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun missingKeepAliveApiFallsBackWithoutCrashing() = runBlocking {
         val context = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader,
             arrayOf(io.github.bytejuno.thetacore.sdk.PluginContext::class.java)) { _, method, _ ->

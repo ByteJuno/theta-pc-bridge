@@ -291,6 +291,8 @@ class BridgeServer:
         self.total_streams = 0
         self.adb_state = "disconnected"
         self.adb_model = ""
+        self._adb_retry_failures = 0
+        self._adb_next_retry_at = 0.0
         self.last_error: str | None = None
         self._last_open_err_log_at: float = 0.0
         self.events: collections.deque[dict[str, str]] = collections.deque(maxlen=60)
@@ -439,6 +441,8 @@ class BridgeServer:
             self.active_session = session
             self.adb_state = "disconnected"
             self.adb_model = ""
+            self._adb_retry_failures = 0
+            self._adb_next_retry_at = 0.0
             # Queue HELLO_OK before yielding to a control request or a local ADB client.
             self.last_error = None
             await session.send_frame(
@@ -464,7 +468,11 @@ class BridgeServer:
                 self.active_session = None
                 self.adb_state = "disconnected"
                 self.adb_model = ""
+                self._adb_retry_failures = 0
+                self._adb_next_retry_at = 0.0
                 self.log(f"手机隧道已断开: {device} ({remote_addr})", level="error")
+                if self.enable_adb_auto and self.adb_exe:
+                    asyncio.create_task(self._disconnect_stale_adb())
         except Exception as exc:
             self.last_error = str(exc)
             self.log(f"隧道会话异常 ({remote_addr}): {exc}", level="error")
@@ -554,6 +562,18 @@ class BridgeServer:
                 return "timeout"
             raise
 
+    async def _disconnect_stale_adb(self) -> None:
+        if not self.adb_exe:
+            return
+        target = f"127.0.0.1:{self.config.adb_local_port}"
+        try:
+            await self._run_adb("disconnect", target, timeout=4.0)
+        except Exception:
+            pass
+
+    def _adb_backoff_delay(self, failures: int) -> float:
+        return min(30.0, 5.0 * (2 ** max(0, min(failures - 1, 3))))
+
     async def trigger_adb_connect(self, reconnect: bool = False) -> str:
         if not self.adb_exe:
             return "未找到 adb 可执行文件"
@@ -563,6 +583,12 @@ class BridgeServer:
             await self._run_adb("disconnect", target, timeout=4.0)
         out = await self._run_adb("connect", target, timeout=8.0)
         await self._refresh_adb_state()
+        if self.adb_state == "device":
+            self._adb_retry_failures = 0
+            self._adb_next_retry_at = 0.0
+        else:
+            self._adb_retry_failures += 1
+            self._adb_next_retry_at = time.monotonic() + self._adb_backoff_delay(self._adb_retry_failures)
         self._maybe_auto_unlock(session)
         if out:
             level = "ok" if "connected to" in out.lower() else "info"
@@ -588,17 +614,26 @@ class BridgeServer:
         self.adb_model = model
 
     async def _adb_monitor_loop(self) -> None:
+        last_session: PhoneTunnelSession | None = None
         while True:
             try:
                 await asyncio.sleep(5.0)
                 session = self.active_session
+                if session is not last_session:
+                    last_session = session
+                    self._adb_retry_failures = 0
+                    self._adb_next_retry_at = 0.0
                 await self._refresh_adb_state()
+                if self.adb_state == "device":
+                    self._adb_retry_failures = 0
+                    self._adb_next_retry_at = 0.0
                 # adb connect may return before the transport changes to 'device'.
                 self._maybe_auto_unlock(session)
                 if (
                     self.active_session is not None
                     and not self.active_session.closed
                     and self.adb_state in ("disconnected", "offline")
+                    and time.monotonic() >= self._adb_next_retry_at
                 ):
                     await self.trigger_adb_connect(reconnect=(self.adb_state == "offline"))
             except asyncio.CancelledError:

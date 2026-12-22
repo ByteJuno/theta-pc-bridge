@@ -525,6 +525,43 @@ class BridgeServerTest(unittest.IsolatedAsyncioTestCase):
             fake_adb.close()
             await fake_adb.wait_closed()
 
+    async def test_disconnect_cleans_stale_adb_and_backoff_scales(self) -> None:
+        self.server.enable_adb_auto = True
+        self.server.adb_exe = "fake-adb"
+        calls: list[tuple[str, ...]] = []
+
+        async def fake_run_adb(*args: str, timeout: float = 8.0) -> str:
+            calls.append(args)
+            if args and args[0] == "devices":
+                return "List of devices attached\n"
+            return "failed to connect"
+
+        self.server._run_adb = fake_run_adb  # type: ignore[method-assign]
+        phone = await self._phone("root_local")
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.server._adb_backoff_delay(1), 5.0)
+        self.assertEqual(self.server._adb_backoff_delay(2), 10.0)
+        self.assertEqual(self.server._adb_backoff_delay(3), 20.0)
+        self.assertEqual(self.server._adb_backoff_delay(4), 30.0)
+        self.assertEqual(self.server._adb_backoff_delay(9), 30.0)
+
+        await self.server.trigger_adb_connect(reconnect=False)
+        self.assertGreaterEqual(self.server._adb_retry_failures, 1)
+        self.assertGreater(self.server._adb_next_retry_at, time.monotonic())
+
+        calls.clear()
+        _, writer = phone
+        writer.close()
+        await writer.wait_closed()
+        for _ in range(40):
+            if any(c[:2] == ("disconnect", f"127.0.0.1:{self.adb_port}") for c in calls):
+                break
+            await asyncio.sleep(0.05)
+        self.assertTrue(
+            any(c[:2] == ("disconnect", f"127.0.0.1:{self.adb_port}") for c in calls),
+            f"Expected stale adb disconnect on tunnel close, got {calls}",
+        )
+
 
 def load_phone_module():
     path = Path(__file__).resolve().parents[2] / "android-lab" / "phone.py"

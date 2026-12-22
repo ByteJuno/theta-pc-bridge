@@ -3,6 +3,7 @@ package io.github.bytejuno.theta.plugin.pcbridge
 import android.content.Context
 import dalvik.system.BaseDexClassLoader
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import org.json.JSONObject
@@ -15,7 +16,11 @@ internal interface DaemonControl {
     fun syncConfigAndRestartIfInstalled(settings: BridgeSettings, token: String, certSha256: String, unlockCredential: String)
 }
 
-internal class RootDaemonController(private val appContext: Context) : DaemonControl {
+internal class RootDaemonController(
+    private val appContext: Context,
+    private val commandRunner: ((String, String?) -> String)? = null,
+    private val apkResolver: (() -> File?)? = null,
+) : DaemonControl {
     @Volatile private var rootAvailable: Boolean? = null
 
     fun isRootAvailable(): Boolean = rootAvailable ?: runCatching {
@@ -24,6 +29,7 @@ internal class RootDaemonController(private val appContext: Context) : DaemonCon
 
     /** Never copy the host APK: validate the plugin manifest ID before accepting a candidate. */
     fun resolvePluginApkPath(): File? {
+        apkResolver?.let { return it() }
         val candidates = mutableListOf<File>()
         runCatching { PcBridgePlugin::class.java.protectionDomain?.codeSource?.location?.toURI()?.let { candidates.add(File(it)) } }
         val loader = PcBridgePlugin::class.java.classLoader
@@ -48,28 +54,48 @@ internal class RootDaemonController(private val appContext: Context) : DaemonCon
         true
     }.getOrDefault(false)
 
-    fun installAndStart(settings: BridgeSettings, token: String, certSha256: String, unlockCredential: String) {
-        check(isRootAvailable()) { "Root 不可用" }
-        val apk = checkNotNull(resolvePluginApkPath()) { "无法定位当前插件 APK，请重新安装插件后重试" }
-        val config = daemonConfig(settings, token, certSha256, unlockCredential)
+    fun isDaemonOutdated(): Boolean {
+        if (!isInstalled()) return false
+        val apk = resolvePluginApkPath() ?: return false
+        return runCatching {
+            val installed = execute("sha256sum $DIRECTORY/plugin.apk").split(Regex("\\s+")).firstOrNull()?.lowercase()
+            installed != null && installed != sha256Hex(apk)
+        }.getOrDefault(false)
+    }
+
+    private fun stageApkAndBootScript(apk: File) {
         val script = File.createTempFile("pc-bridge-", ".sh", appContext.cacheDir)
         try {
             script.writeText(generateBootScript())
-            stopDaemon()
             execute("umask 077; mkdir -p $DIRECTORY /data/adb/service.d && " +
                 "chmod 755 $DIRECTORY && cp ${quote(apk.absolutePath)} $DIRECTORY/plugin.apk.tmp && " +
                 "chmod 644 $DIRECTORY/plugin.apk.tmp && mv $DIRECTORY/plugin.apk.tmp $DIRECTORY/plugin.apk && " +
                 "cp ${quote(script.absolutePath)} $BOOT_SCRIPT.tmp && " +
                 "chmod 755 $BOOT_SCRIPT.tmp && mv $BOOT_SCRIPT.tmp $BOOT_SCRIPT")
-            writePrivateConfig(config)
-            restartDaemon()
         } finally { script.delete() }
+    }
+
+    fun installAndStart(settings: BridgeSettings, token: String, certSha256: String, unlockCredential: String) {
+        check(isRootAvailable()) { "Root 不可用" }
+        val apk = checkNotNull(resolvePluginApkPath()) { "无法定位当前插件 APK，请重新安装插件后重试" }
+        val config = daemonConfig(settings, token, certSha256, unlockCredential)
+        stopDaemon()
+        stageApkAndBootScript(apk)
+        writePrivateConfig(config)
+        restartDaemon()
     }
 
     override fun syncConfigAndRestartIfInstalled(settings: BridgeSettings, token: String, certSha256: String, unlockCredential: String) {
         if (!isInstalled()) return
         val config = daemonConfig(settings, token, certSha256, unlockCredential)
+        val outdatedApk = resolvePluginApkPath()?.takeIf { apk ->
+            runCatching {
+                val installed = execute("sha256sum $DIRECTORY/plugin.apk").split(Regex("\\s+")).firstOrNull()?.lowercase()
+                installed != null && installed != sha256Hex(apk)
+            }.getOrDefault(false)
+        }
         stopDaemon()
+        if (outdatedApk != null) stageApkAndBootScript(outdatedApk)
         writePrivateConfig(config)
         restartDaemon()
     }
@@ -122,6 +148,7 @@ internal class RootDaemonController(private val appContext: Context) : DaemonCon
     }
 
     private fun execute(command: String, stdin: String? = null): String {
+        commandRunner?.let { return it(command, stdin) }
         val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
         val output = StringBuilder()
         val reader = Thread {
@@ -142,6 +169,18 @@ internal class RootDaemonController(private val appContext: Context) : DaemonCon
         const val BOOT_SCRIPT = "/data/adb/service.d/theta_pc_bridge.sh"
         const val DAEMON_CLASS = "$PLUGIN_ID.BridgeDaemonMain"
         fun quote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
+        fun sha256Hex(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(16384)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
 
         /** POSIX shell, same script for boot, restart and stop. Dynamic data stays in JSON. */
         fun generateBootScript(): String = """

@@ -67,6 +67,11 @@ abstract class GeneratePcBridgeThetaManifest : DefaultTask() {
     }
 }
 
+val releaseStoreFile = providers.environmentVariable("PC_BRIDGE_RELEASE_STORE_FILE").orNull
+val releaseStorePassword = providers.environmentVariable("PC_BRIDGE_RELEASE_STORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("PC_BRIDGE_RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("PC_BRIDGE_RELEASE_KEY_PASSWORD").orNull
+
 android {
     namespace = "io.github.bytejuno.theta.plugin.pcbridge"
     compileSdk = 37
@@ -75,13 +80,24 @@ android {
         applicationId = "io.github.bytejuno.theta.plugin.pcbridge"
         minSdk = 33
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.2.1"
+        versionCode = 6
+        versionName = "1.2.2"
+    }
+
+    signingConfigs {
+        if (!releaseStoreFile.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

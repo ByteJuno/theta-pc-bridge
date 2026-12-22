@@ -79,6 +79,7 @@ internal fun BridgeSettingsScreen(
     var tokenVisible by remember { mutableStateOf(false) }
     var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
     var rootInstalled by remember { mutableStateOf(false) }
+    var rootOutdated by remember { mutableStateOf(false) }
     var batteryUnrestricted by remember { mutableStateOf(false) }
     var keepAlive by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
@@ -112,6 +113,7 @@ internal fun BridgeSettingsScreen(
             withContext(Dispatchers.IO) {
                 rootAvailable = client.rootController?.isRootAvailable() ?: false
                 rootInstalled = client.rootController?.isInstalled() ?: false
+                rootOutdated = if (rootInstalled) (client.rootController?.isDaemonOutdated() ?: false) else false
             }
             batteryUnrestricted = (appContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .isIgnoringBatteryOptimizations(appContext.packageName)
@@ -175,7 +177,7 @@ internal fun BridgeSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = phaseLabel(status.phase, status.reconnectAttempt),
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -411,7 +413,10 @@ internal fun BridgeSettingsScreen(
                                     client.configChanged().join()
                                     pairingInput = ""
                                     showFeedback("配对成功，正在连接 ${updated.pcHost}:${updated.tunnelPort}")
-                                    client.connect()
+                                    val after = client.status.value
+                                    if (after.runtimeMode != RuntimeMode.ROOT_DAEMON && after.phase == ConnectionPhase.DISCONNECTED) {
+                                        client.connect()
+                                    }
                                 } catch (e: Exception) {
                                     showFeedback(e.message ?: "配对码无效", isError = true)
                                 }
@@ -436,12 +441,22 @@ internal fun BridgeSettingsScreen(
                         rootInstalled -> "已安装未运行"
                         else -> "未安装"
                     })
+                    if (rootInstalled && rootOutdated) {
+                        Text(
+                            "守护进程版本落后于当前插件，请点击「更新并重启守护」",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     Button(onClick = {
                         scope.launch {
                             busy = true
                             try {
                                 client.installDaemon().join()
-                                rootInstalled = withContext(Dispatchers.IO) { client.rootController?.isInstalled() == true }
+                                withContext(Dispatchers.IO) {
+                                    rootInstalled = client.rootController?.isInstalled() == true
+                                    rootOutdated = if (rootInstalled) (client.rootController?.isDaemonOutdated() ?: false) else false
+                                }
                                 val ok = client.status.value.runtimeMode == RuntimeMode.ROOT_DAEMON
                                 showFeedback(if (ok) "Root 守护已启用" else client.status.value.lastError ?: "守护启动失败", !ok)
                             } finally { busy = false }
@@ -457,6 +472,7 @@ internal fun BridgeSettingsScreen(
                             try {
                                 client.stopDaemon(uninstall = true).join()
                                 rootInstalled = withContext(Dispatchers.IO) { client.rootController?.isInstalled() == true }
+                                rootOutdated = false
                                 showFeedback(if (rootInstalled) "卸载失败：${client.status.value.lastError.orEmpty()}" else "Root 守护已卸载", rootInstalled)
                             } finally { busy = false }
                         } }, enabled = !busy && rootInstalled) { Text("卸载守护") }
@@ -719,14 +735,16 @@ private fun UnlockSettingsCard(
             try {
                 val settings = withContext(Dispatchers.IO) {
                     change()
-                    client.configChanged()
                     configStore.load()
                 }
+                client.configChanged().join()
+                val syncError = client.status.value.lastError
                 if (clearField) {
                     input = ""
                     visible = false
                 }
                 onSaved(settings)
+                if (!syncError.isNullOrBlank()) error = syncError
             } catch (_: IllegalArgumentException) {
                 error = "锁屏密码需为 1–64 个可打印 ASCII 字符（含空格）"
             } catch (_: Exception) {
@@ -833,7 +851,7 @@ private fun phaseColor(phase: ConnectionPhase): Color = when (phase) {
 private fun phaseLabel(phase: ConnectionPhase, attempt: Int): String = when (phase) {
     ConnectionPhase.CONNECTED -> "已连接电脑"
     ConnectionPhase.CONNECTING -> "正在建立加密隧道…"
-    ConnectionPhase.RECONNECTING -> "自动重连中（第 $attempt 次）"
+    ConnectionPhase.RECONNECTING -> "重连中 · 第 $attempt 次"
     ConnectionPhase.AUTH_FAILED -> "认证或指纹校验失败"
     ConnectionPhase.DISCONNECTED -> "未连接"
 }
