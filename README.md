@@ -1,6 +1,6 @@
 # Theta PC Bridge
 
-[项目主页](https://github.com/ByteJuno/theta-pc-bridge) · [发布页](https://github.com/ByteJuno/theta-pc-bridge/releases) · [问题反馈](https://github.com/ByteJuno/theta-pc-bridge/issues) · [MIT 许可](LICENSE)
+[项目主页](https://github.com/ByteJuno/theta-pc-bridge) · [发布页](https://github.com/ByteJuno/theta-pc-bridge/releases) · [问题反馈](https://github.com/ByteJuno/theta-pc-bridge/issues) · [MITNC-1.0 许可](LICENSE)
 
 Theta PC Bridge 让电脑通过本机 ADB 端口连接一台 Android 手机。手机上的 Theta 插件主动连接电脑，电脑上的 Python 服务把 ADB 流量送进加密隧道。两端可以在同一局域网，也可以通过 Tailscale 等可信私网互通。无需配置 SSH 服务器。
 
@@ -262,4 +262,4 @@ Pop-Location
 
 ## 许可证
 
-本项目采用 [MIT License](LICENSE)，版权所有 © 2026 ByteJuno。
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)，版权所有 © 2026 ByteJuno。
