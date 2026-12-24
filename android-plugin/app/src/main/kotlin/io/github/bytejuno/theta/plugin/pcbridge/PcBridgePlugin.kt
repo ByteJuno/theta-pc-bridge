@@ -40,6 +40,7 @@ private class PcBridgeSettingsPage(
 ) : SettingsPage {
     override val id = "pc_bridge_settings"
     override val title = "电脑桥接"
+    override val summary = "TLS 1.3 反向隧道 · 多电脑配置与 Root 守护"
 
     @Composable
     override fun Content() {

@@ -80,8 +80,8 @@ android {
         applicationId = "io.github.bytejuno.theta.plugin.pcbridge"
         minSdk = 33
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.3.1"
+        versionCode = 9
+        versionName = "1.4.0"
     }
 
     signingConfigs {
@@ -131,7 +131,7 @@ androidComponents {
             pluginName.set("PC Bridge")
             pluginVersion.set(output.versionName.map { requireNotNull(it) })
             pluginVersionCode.set(output.versionCode.map { requireNotNull(it) })
-            apiLevel.set(1)
+            apiLevel.set(2)
             entry.set("io.github.bytejuno.theta.plugin.pcbridge.PcBridgePlugin")
             provides.set(listOf("tool", "settings"))
             declares.set(listOf("network"))

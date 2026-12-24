@@ -19,16 +19,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,6 +46,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.bytejuno.thetacore.sdk.ui.ThetaDialog
+import io.github.bytejuno.thetacore.sdk.ui.ThetaPrimaryButton
+import io.github.bytejuno.thetacore.sdk.ui.ThetaSecondaryButton
+import io.github.bytejuno.thetacore.sdk.ui.ThetaSettingsPage
+import io.github.bytejuno.thetacore.sdk.ui.ThetaTextField
+import io.github.bytejuno.thetacore.sdk.ui.ThetaUi
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -154,89 +154,84 @@ internal fun BridgeSettingsScreen(
         }
     }
 
+    val tokens = ThetaUi.tokens
     if (showPairingDialog) {
-        AlertDialog(
+        ThetaDialog(
+            title = "配对新电脑",
             onDismissRequest = { showPairingDialog = false },
-            title = { Text("配对新电脑") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "从电脑端状态面板复制配对码，同电脑自动合并多地址，新电脑将自动新增独立配置。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = pairingInput,
-                        onValueChange = { pairingInput = it },
-                        label = { Text("粘贴配对码") },
-                        placeholder = { Text("TBRIDGE1:...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            confirmLabel = "导入并连接",
+            confirmEnabled = pairingInput.isNotBlank(),
+            onConfirm = {
+                val raw = pairingInput
+                showPairingDialog = false
+                scope.launch {
+                    try {
+                        val updated = withContext(Dispatchers.IO) {
+                            configStore.applyPairingCode(raw)
+                        }
+                        syncFields(updated)
+                        client.configChanged().join()
+                        pairingInput = ""
+                        val hostSummary = if (updated.effectiveHosts.size > 1) {
+                            "${updated.pcHost} 等 ${updated.effectiveHosts.size} 个地址"
+                        } else "${updated.pcHost}:${updated.tunnelPort}"
+                        showFeedback("配对成功，正在连接 $hostSummary")
+                        val after = client.status.value
+                        if (after.runtimeMode != RuntimeMode.ROOT_DAEMON && after.phase == ConnectionPhase.DISCONNECTED) {
+                            client.connect()
+                        }
+                    } catch (e: Exception) {
+                        showFeedback(e.message ?: "配对码无效", isError = true)
+                    }
                 }
             },
-            confirmButton = {
-                Button(
-                    enabled = pairingInput.isNotBlank(),
-                    onClick = {
-                        val raw = pairingInput
-                        showPairingDialog = false
-                        scope.launch {
-                            try {
-                                val updated = withContext(Dispatchers.IO) {
-                                    configStore.applyPairingCode(raw)
-                                }
-                                syncFields(updated)
-                                client.configChanged().join()
-                                pairingInput = ""
-                                val hostSummary = if (updated.effectiveHosts.size > 1) {
-                                    "${updated.pcHost} 等 ${updated.effectiveHosts.size} 个地址"
-                                } else "${updated.pcHost}:${updated.tunnelPort}"
-                                showFeedback("配对成功，正在连接 $hostSummary")
-                                val after = client.status.value
-                                if (after.runtimeMode != RuntimeMode.ROOT_DAEMON && after.phase == ConnectionPhase.DISCONNECTED) {
-                                    client.connect()
-                                }
-                            } catch (e: Exception) {
-                                showFeedback(e.message ?: "配对码无效", isError = true)
-                            }
-                        }
-                    },
-                ) { Text("导入并连接") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPairingDialog = false }) { Text("取消") }
-            },
-        )
-    }
-
-    Crossfade(targetState = currentPage, label = "pc_bridge_page") { page ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            dismissLabel = "取消",
+            onDismiss = { showPairingDialog = false },
         ) {
-            if (page != BridgePage.OVERVIEW) {
-                MiuixSubpageHeader(
-                    title = when (page) {
-                        BridgePage.PROFILES -> "已保存的电脑"
-                        BridgePage.MANUAL_CONFIG -> "手动连接配置"
-                        BridgePage.BACKGROUND -> "后台运行与守护"
-                        BridgePage.UNLOCK -> "远程锁屏解锁"
-                        BridgePage.LOGS -> "实时连接日志"
-                        BridgePage.OVERVIEW -> ""
-                    },
-                    onBack = { currentPage = BridgePage.OVERVIEW },
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "从电脑端状态面板复制配对码，同电脑自动合并多地址，新电脑将自动新增独立配置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.onSurfaceVariant,
+                )
+                ThetaTextField(
+                    value = pairingInput,
+                    onValueChange = { pairingInput = it },
+                    label = { Text("粘贴配对码") },
+                    placeholder = { Text("TBRIDGE1:...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
+    }
 
+    val hostBack = ThetaUi.onBack
+    Crossfade(targetState = currentPage, label = "pc_bridge_page") { page ->
+        val pageTitle = when (page) {
+            BridgePage.OVERVIEW -> "电脑桥接"
+            BridgePage.PROFILES -> "已保存的电脑"
+            BridgePage.MANUAL_CONFIG -> "手动连接配置"
+            BridgePage.BACKGROUND -> "后台运行与守护"
+            BridgePage.UNLOCK -> "远程锁屏解锁"
+            BridgePage.LOGS -> "实时连接日志"
+        }
+        val pageBack: (() -> Unit)? = if (page == BridgePage.OVERVIEW) hostBack else { { currentPage = BridgePage.OVERVIEW } }
+        ThetaSettingsPage(
+            title = pageTitle,
+            onBack = pageBack,
+            subtitle = if (page == BridgePage.OVERVIEW) {
+                when (status.runtimeMode) {
+                    RuntimeMode.ROOT_DAEMON -> "Root 守护"
+                    RuntimeMode.HOST_KEEP_ALIVE -> "宿主保活"
+                    RuntimeMode.IN_PROCESS -> "应用内"
+                }
+            } else null,
+        ) {
             feedbackMessage?.let { msg ->
                 Surface(
-                    color = if (feedbackIsError) MaterialTheme.colorScheme.errorContainer
-                    else MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(14.dp),
+                    color = if (feedbackIsError) tokens.errorContainer else tokens.primaryContainer,
+                    shape = tokens.cardShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { feedbackMessage = null },
@@ -245,8 +240,7 @@ internal fun BridgeSettingsScreen(
                         text = msg,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (feedbackIsError) MaterialTheme.colorScheme.onErrorContainer
-                        else MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = if (feedbackIsError) tokens.onErrorContainer else tokens.onPrimaryContainer,
                     )
                 }
             }
@@ -496,9 +490,10 @@ private fun OverviewPage(
             }
 
             // Compact inline telemetry strip
+            val tokens = ThetaUi.tokens
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                shape = tokens.statusShape,
+                color = tokens.surfaceContainerHigh.copy(alpha = 0.55f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -586,22 +581,22 @@ private fun OverviewPage(
                     status.phase == ConnectionPhase.CONNECTING ||
                     status.phase == ConnectionPhase.RECONNECTING
                 if (active) {
-                    OutlinedButton(
+                    ThetaSecondaryButton(
                         onClick = { client.disconnect() },
                         modifier = Modifier.weight(1f),
                     ) { Text("断开", maxLines = 1, softWrap = false) }
-                    Button(
+                    ThetaPrimaryButton(
                         onClick = { client.connect() },
                         modifier = Modifier.weight(1f),
                     ) { Text("重连", maxLines = 1, softWrap = false) }
                 } else {
-                    Button(
+                    ThetaPrimaryButton(
                         onClick = { client.connect() },
                         enabled = saved.isConfigured,
                         modifier = Modifier.weight(1f),
                     ) { Text("连接电脑", maxLines = 1, softWrap = false) }
                 }
-                OutlinedButton(
+                ThetaSecondaryButton(
                     onClick = {
                         scope.launch {
                             val port = localAdbPortText.toIntOrNull() ?: saved.localAdbPort
@@ -617,7 +612,7 @@ private fun OverviewPage(
             }
 
             if (status.localAdbProbe == LocalAdbProbeState.UNREACHABLE) {
-                OutlinedButton(
+                ThetaSecondaryButton(
                     onClick = {
                         scope.launch {
                             val port = localAdbPortText.toIntOrNull() ?: saved.localAdbPort
@@ -887,7 +882,7 @@ private fun SavedProfilesSubpage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
+                ThetaTextField(
                     value = newHostInput,
                     onValueChange = { newHostInput = it },
                     enabled = !working,
@@ -895,7 +890,7 @@ private fun SavedProfilesSubpage(
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                Button(
+                ThetaPrimaryButton(
                     enabled = !working && newHostInput.isNotBlank(),
                     onClick = {
                         val candidate = newHostInput.trim()
@@ -938,7 +933,7 @@ private fun ManualConfigSubpage(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedTextField(
+            ThetaTextField(
                 value = pcHost,
                 onValueChange = onPcHostChange,
                 label = { Text("首选电脑 IP / Tailscale 地址") },
@@ -950,14 +945,14 @@ private fun ManualConfigSubpage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(
+                ThetaTextField(
                     value = tunnelPortText,
                     onValueChange = onTunnelPortChange,
                     label = { Text("隧道端口") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                ThetaTextField(
                     value = localAdbPortText,
                     onValueChange = onLocalAdbPortChange,
                     label = { Text("手机 ADB 端口") },
@@ -965,14 +960,14 @@ private fun ManualConfigSubpage(
                     modifier = Modifier.weight(1f),
                 )
             }
-            OutlinedTextField(
+            ThetaTextField(
                 value = deviceName,
                 onValueChange = onDeviceNameChange,
                 label = { Text("设备显示名") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            ThetaTextField(
                 value = tokenInput,
                 onValueChange = onTokenChange,
                 label = {
@@ -987,7 +982,7 @@ private fun ManualConfigSubpage(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            ThetaTextField(
                 value = certShaInput,
                 onValueChange = onCertShaChange,
                 label = { Text("电脑证书 SHA-256 指纹（防中间人攻击）") },
@@ -1003,7 +998,7 @@ private fun ManualConfigSubpage(
             onCheckedChange = onAutoConnectChange,
         )
     }
-    Button(
+    ThetaPrimaryButton(
         onClick = onSave,
         modifier = Modifier.fillMaxWidth(),
     ) { Text("保存配置") }
@@ -1067,7 +1062,7 @@ private fun BackgroundSubpage(
                 )
             }
             if (rootAvailable == true) {
-                Button(
+                ThetaPrimaryButton(
                     onClick = onInstallDaemon,
                     enabled = !busy && saved.isConfigured,
                     modifier = Modifier.fillMaxWidth(),
@@ -1079,12 +1074,12 @@ private fun BackgroundSubpage(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
+                        ThetaSecondaryButton(
                             onClick = onStopDaemon,
                             enabled = !busy,
                             modifier = Modifier.weight(1f),
                         ) { Text("停止守护") }
-                        OutlinedButton(
+                        ThetaSecondaryButton(
                             onClick = onUninstallDaemon,
                             enabled = !busy,
                             modifier = Modifier.weight(1f),
@@ -1124,7 +1119,7 @@ private fun BackgroundSubpage(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(
+            ThetaSecondaryButton(
                 onClick = onScanMdns,
                 enabled = !scanning,
                 modifier = Modifier.fillMaxWidth(),
@@ -1222,7 +1217,7 @@ private fun UnlockSubpage(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(
+            ThetaTextField(
                 value = input,
                 onValueChange = { input = it; error = null },
                 enabled = !updating,
@@ -1239,12 +1234,12 @@ private fun UnlockSubpage(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
+                ThetaPrimaryButton(
                     onClick = { update(clearField = true) { configStore.saveUnlockCredential(input) } },
                     enabled = !updating && input.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                 ) { Text("保存密码") }
-                OutlinedButton(
+                ThetaSecondaryButton(
                     onClick = { update(clearField = true) { configStore.clearUnlockCredential() } },
                     enabled = !updating && saved.hasUnlockCredential,
                     modifier = Modifier.weight(1f),
