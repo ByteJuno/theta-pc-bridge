@@ -38,6 +38,8 @@ private val sharedModules = listOf(
 abstract class GeneratePcBridgeThetaManifest : DefaultTask() {
     @get:Input abstract val pluginId: Property<String>
     @get:Input abstract val pluginName: Property<String>
+    @get:Input abstract val pluginSummary: Property<String>
+    @get:Input abstract val pluginLocales: MapProperty<String, Map<String, String>>
     @get:Input abstract val pluginVersion: Property<String>
     @get:Input abstract val pluginVersionCode: Property<Int>
     @get:Input abstract val apiLevel: Property<Int>
@@ -52,6 +54,8 @@ abstract class GeneratePcBridgeThetaManifest : DefaultTask() {
             "schema" to 1,
             "id" to pluginId.get(),
             "name" to pluginName.get(),
+            "summary" to pluginSummary.get(),
+            "locales" to pluginLocales.get(),
             "version" to pluginVersion.get(),
             "versionCode" to pluginVersionCode.get(),
             "type" to "dex",
@@ -63,7 +67,7 @@ abstract class GeneratePcBridgeThetaManifest : DefaultTask() {
             "hooks" to emptyList<Any>(),
         )
         val json = JsonOutput.prettyPrint(JsonOutput.toJson(manifest))
-        outputDir.file("theta-plugin.json").get().asFile.writeText(json + "\n")
+        outputDir.file("theta-plugin.json").get().asFile.writeText(json + "\n", Charsets.UTF_8)
     }
 }
 
@@ -129,6 +133,21 @@ androidComponents {
         val task = tasks.register<GeneratePcBridgeThetaManifest>(taskName) {
             pluginId.set("io.github.bytejuno.theta.plugin.pcbridge")
             pluginName.set("PC Bridge")
+            pluginSummary.set(
+                "TLS 1.3 certificate-pinned ADB reverse tunnel bridge between Theta on Android and your PC, with one-tap pairing, multi-PC profiles, and live diagnostics.",
+            )
+            pluginLocales.set(
+                linkedMapOf(
+                    "zh" to linkedMapOf(
+                        "name" to "PC Bridge 电脑桥接",
+                        "summary" to "基于 TLS 1.3 与证书固定的 Android–PC 反向隧道桥接插件，支持一键扫码配对、多电脑配置与实时连接诊断。",
+                    ),
+                    "en" to linkedMapOf(
+                        "name" to "PC Bridge",
+                        "summary" to "TLS 1.3 certificate-pinned ADB reverse tunnel bridge between Theta on Android and your PC, with one-tap pairing, multi-PC profiles, and live diagnostics.",
+                    ),
+                ),
+            )
             pluginVersion.set(output.versionName.map { requireNotNull(it) })
             pluginVersionCode.set(output.versionCode.map { requireNotNull(it) })
             apiLevel.set(2)

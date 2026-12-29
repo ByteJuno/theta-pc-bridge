@@ -364,7 +364,7 @@ class PcBridgeTest {
         override fun activeLeaseIds(): Set<String> = ids.toSet()
         override fun acquire(id: String, title: String, detail: String): io.github.bytejuno.thetacore.sdk.KeepAliveLease {
             assertEquals("pc_bridge_tunnel", id)
-            assertEquals("电脑桥接", title)
+            assertEquals(BridgeL10n.settingsTitle(), title)
             acquired++; ids.add(id)
             return object : io.github.bytejuno.thetacore.sdk.KeepAliveLease {
                 override val id = id
@@ -833,7 +833,11 @@ class PcBridgeTest {
                 assertEquals(RuntimeMode.ROOT_DAEMON, snapshot().runtimeMode)
                 // The status file is emitted by the isolated process, not synthesized by the host.
             } else {
-                assertTrue(keepAlive.updates.any { it.contains("已连接") && it.contains("ADB:") })
+                assertTrue(
+                    keepAlive.updates.any {
+                        (it.contains("已连接") || it.contains("Connected")) && it.contains("ADB:")
+                    },
+                )
                 liveClient!!.disconnect().join()
                 assertEquals(keepAlive.acquired, keepAlive.released)
             }
@@ -847,6 +851,32 @@ class PcBridgeTest {
             runCatching { fakeAdbServer.close() }
             proc.destroyForcibly().waitFor()
             stateDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun settingsMetadataAndValidationSwitchDynamicallyByLocale() {
+        val prev = java.util.Locale.getDefault()
+        val store = BridgeConfigStore(MemoryPrefs(), MemorySecrets())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val client = BridgeTunnelClient(store, scope)
+        val page = PcBridgeSettingsPage(store, client, appContext = null)
+        try {
+            java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
+            assertEquals("电脑桥接", page.title)
+            assertEquals("TLS 1.3 反向隧道 · 多电脑配置与 Root 守护", page.summary)
+            val zhErr = runCatching { parsePairingCode("BAD") }.exceptionOrNull()?.message.orEmpty()
+            assertTrue(zhErr.contains("配对码格式无效"))
+
+            java.util.Locale.setDefault(java.util.Locale.ENGLISH)
+            assertEquals("PC Bridge", page.title)
+            assertEquals("TLS 1.3 reverse tunnel · Multi-PC profiles & Root daemon", page.summary)
+            val enErr = runCatching { parsePairingCode("BAD") }.exceptionOrNull()?.message.orEmpty()
+            assertTrue(enErr.contains("Invalid pairing code format"))
+        } finally {
+            client.dispose()
+            scope.cancel()
+            java.util.Locale.setDefault(prev)
         }
     }
 }

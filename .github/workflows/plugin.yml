@@ -18,13 +18,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ByteJuno/Theta
-          ref: b37190190da0268219296a4eba11e4757276f0d7
+          ref: 73adcbac222bd31b3d526298a45769d40dc82e0f
           path: theta-host
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+      - name: Install Android 37 platform and build-tools
+        run: sdkmanager "platforms;android-37.0" "platforms;android-37.2" "build-tools;37.0.0"
       - name: Restore optional release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.PC_BRIDGE_RELEASE_KEYSTORE_BASE64 }}

@@ -33,17 +33,17 @@ class PcBridgePlugin : ThetaPlugin {
     }
 }
 
-private class PcBridgeSettingsPage(
+internal class PcBridgeSettingsPage(
     private val configStore: BridgeConfigStore,
     private val client: BridgeTunnelClient,
-    private val appContext: android.content.Context,
+    private val appContext: android.content.Context?,
 ) : SettingsPage {
     override val id = "pc_bridge_settings"
-    override val title = "电脑桥接"
-    override val summary = "TLS 1.3 反向隧道 · 多电脑配置与 Root 守护"
+    override val title: String get() = BridgeL10n.settingsTitle(appContext)
+    override val summary: String get() = BridgeL10n.settingsSummary(appContext)
 
     @Composable
     override fun Content() {
-        BridgeSettingsScreen(configStore = configStore, client = client, appContext = appContext)
+        BridgeSettingsScreen(configStore = configStore, client = client, appContext = requireNotNull(appContext))
     }
 }
