@@ -13,7 +13,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal data class AdbMdnsService(val serviceName: String, val host: String, val port: Int, val isLocal: Boolean)
 
 /** Bounded discovery. A remote phone's port must never replace this phone's loopback ADB port. */
-internal class AdbMdnsDiscovery(context: Context) {
+internal class AdbMdnsDiscovery(private val context: Context) {
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
 
     @Suppress("DEPRECATION")
@@ -65,7 +65,13 @@ internal class AdbMdnsDiscovery(context: Context) {
             }
             override fun onDiscoveryStopped(type: String) { finished.complete(Unit) }
             override fun onStartDiscoveryFailed(type: String, code: Int) {
-                synchronized(gate) { discoveryError = "mDNS 扫描启动失败 ($code)" }
+                synchronized(gate) {
+                    discoveryError = BridgeL10n.tr(
+                        "mDNS 扫描启动失败 ($code)",
+                        "Failed to start mDNS scan ($code)",
+                        context,
+                    )
+                }
                 finished.complete(Unit)
             }
             override fun onStopDiscoveryFailed(type: String, code: Int) { finished.complete(Unit) }

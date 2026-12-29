@@ -104,12 +104,12 @@ internal class BridgeTunnelClient(
         val root = daemon?.readDaemonStatus()
         if (root != null) {
             daemon.restartDaemon()
-            adoptRoot(checkNotNull(daemon.readDaemonStatus()) { "守护启动后未报告状态" })
+            adoptRoot(checkNotNull(daemon.readDaemonStatus()) { BridgeL10n.tr("守护启动后未报告状态", "Daemon did not report status after starting") })
         } else startLocal()
         startMonitor()
     }
 
-    fun disconnect(reason: String = "已手动断开连接"): Job = action {
+    fun disconnect(reason: String = BridgeL10n.tr("已手动断开连接", "Disconnected manually")): Job = action {
         desired = false
         monitor?.cancel(); monitor = null
         stopLocal()
@@ -138,7 +138,7 @@ internal class BridgeTunnelClient(
             try { block() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
                 if (engine == null) releaseLease()
-                _status.update { it.copy(lastError = e.message ?: "桥接操作失败") }
+                _status.update { it.copy(lastError = e.message ?: BridgeL10n.tr("桥接操作失败", "Bridge operation failed")) }
             }
         }
     }
@@ -180,7 +180,7 @@ internal class BridgeTunnelClient(
         val settings = configStore.load()
         if (!settings.isConfigured) {
             desired = false
-            _status.value = BridgeStatusSnapshot(lastError = "配置不完整，请先导入电脑端配对码")
+            _status.value = BridgeStatusSnapshot(lastError = BridgeL10n.tr("配置不完整，请先导入电脑端配对码", "Incomplete configuration. Import a pairing code from your PC first"))
             return
         }
         // Recheck ownership immediately before creating a socket (including daemon death fallback).
@@ -221,9 +221,12 @@ internal class BridgeTunnelClient(
             val s = _status.value
             runCatching {
                 lease?.update(
-                    if (s.phase == ConnectionPhase.CONNECTED) "电脑桥接 · 已连接" else "电脑桥接 · 正在连接",
-                    if (s.phase == ConnectionPhase.CONNECTED) "${s.pcName.ifBlank { s.pcHost }} · ADB: ${s.pcAdbState} · ${s.rttMs?.let { "${it}ms" } ?: "测量中"}"
-                    else "正在连接...",
+                    if (s.phase == ConnectionPhase.CONNECTED) BridgeL10n.tr("电脑桥接 · 已连接", "PC Bridge · Connected")
+                    else BridgeL10n.tr("电脑桥接 · 正在连接", "PC Bridge · Connecting"),
+                    if (s.phase == ConnectionPhase.CONNECTED) {
+                        val rtt = s.rttMs?.let { "${it}ms" } ?: BridgeL10n.tr("测量中", "measuring")
+                        "${s.pcName.ifBlank { s.pcHost }} · ADB: ${s.pcAdbState} · $rtt"
+                    } else BridgeL10n.tr("正在连接...", "Connecting..."),
                 )
             }
         }
@@ -260,7 +263,7 @@ internal class BridgeTunnelClient(
         try {
             root.installAndStart(configStore.load(), configStore.token(), configStore.certSha256(), configStore.unlockCredential())
             desired = true
-            adoptRoot(checkNotNull(root.readDaemonStatus()) { "守护未报告状态" })
+            adoptRoot(checkNotNull(root.readDaemonStatus()) { BridgeL10n.tr("守护未报告状态", "Daemon did not report status") })
             startMonitor()
         } catch (e: Exception) {
             // Installation may have started a daemon before reporting an error. Check first.
@@ -291,12 +294,18 @@ internal class BridgeTunnelClient(
             val proc = ProcessBuilder("su", "-c", "setprop service.adb.tcp.port $port && stop adbd && start adbd")
                 .redirectErrorStream(true).redirectOutput(java.io.File("/dev/null")).start()
             try {
-                check(proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS) && proc.exitValue() == 0) { "Root 开启 ADB 失败" }
+                check(proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS) && proc.exitValue() == 0) {
+                    BridgeL10n.tr("Root 开启 ADB 失败", "Failed to enable ADB via Root")
+                }
             } finally { if (proc.isAlive) proc.destroyForcibly() }
             delay(1200)
             val ok = probeLocalAdb(port)
-            ok to if (ok) "已开启本地 ADB 端口 $port" else "已执行重启 adbd，端口尚未监听"
-        }.getOrElse { false to (it.message ?: "Root 操作失败") }
+            ok to if (ok) {
+                BridgeL10n.tr("已开启本地 ADB 端口 $port", "Enabled local ADB port $port")
+            } else {
+                BridgeL10n.tr("已执行重启 adbd，端口尚未监听", "Restarted adbd, port is not listening yet")
+            }
+        }.getOrElse { false to (it.message ?: BridgeL10n.tr("Root 操作失败", "Root operation failed")) }
     }
 }
 

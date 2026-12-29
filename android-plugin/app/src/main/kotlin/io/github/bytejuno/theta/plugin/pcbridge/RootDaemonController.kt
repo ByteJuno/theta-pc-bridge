@@ -76,8 +76,10 @@ internal class RootDaemonController(
     }
 
     fun installAndStart(settings: BridgeSettings, token: String, certSha256: String, unlockCredential: String) {
-        check(isRootAvailable()) { "Root 不可用" }
-        val apk = checkNotNull(resolvePluginApkPath()) { "无法定位当前插件 APK，请重新安装插件后重试" }
+        check(isRootAvailable()) { BridgeL10n.tr("Root 不可用", "Root is unavailable", appContext) }
+        val apk = checkNotNull(resolvePluginApkPath()) {
+            BridgeL10n.tr("无法定位当前插件 APK，请重新安装插件后重试", "Cannot locate plugin APK. Reinstall the plugin and try again", appContext)
+        }
         val config = daemonConfig(settings, token, certSha256, unlockCredential)
         stopDaemon()
         stageApkAndBootScript(apk)
@@ -110,7 +112,7 @@ internal class RootDaemonController(
     }
 
     override fun restartDaemon() {
-        check(isInstalled()) { "尚未安装 Root 守护" }
+        check(isInstalled()) { BridgeL10n.tr("尚未安装 Root 守护", "Root daemon is not installed", appContext) }
         stopDaemon()
         // Script re-execs detached; immediate mode skips boot/network waits.
         execute("/system/bin/sh $BOOT_SCRIPT start")
@@ -119,7 +121,13 @@ internal class RootDaemonController(
             if (readDaemonStatus() != null) return
             Thread.sleep(200)
         }
-        error("守护未在 8 秒内启动，请检查 $DIRECTORY/daemon.log")
+        error(
+            BridgeL10n.tr(
+                "守护未在 8 秒内启动，请检查 $DIRECTORY/daemon.log",
+                "Daemon did not start within 8 seconds. Check $DIRECTORY/daemon.log",
+                appContext,
+            ),
+        )
     }
 
     override fun stopDaemon() {
@@ -156,9 +164,11 @@ internal class RootDaemonController(
         }.apply { isDaemon = true; start() }
         try {
             process.outputStream.use { if (stdin != null) it.write(stdin.encodeToByteArray()) }
-            check(process.waitFor(20, TimeUnit.SECONDS)) { "Root 命令超时" }
+            check(process.waitFor(20, TimeUnit.SECONDS)) { BridgeL10n.tr("Root 命令超时", "Root command timed out", appContext) }
             reader.join(1000)
-            check(process.exitValue() == 0) { "Root 操作失败 (${process.exitValue()})" }
+            check(process.exitValue() == 0) {
+                BridgeL10n.tr("Root 操作失败 (${process.exitValue()})", "Root operation failed (${process.exitValue()})", appContext)
+            }
             return synchronized(output) { output.toString().trim() }
         } finally { if (process.isAlive) process.destroyForcibly() }
     }

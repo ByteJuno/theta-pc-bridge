@@ -21,7 +21,10 @@ private const val MAX_HOSTS_PER_PROFILE = 8
 
 internal fun validateUnlockCredential(credential: String) {
     require(credential.length in 1..64 && credential.all { it.code in 0x20..0x7e }) {
-        "锁屏密码需为 1–64 个可打印 ASCII 字符（含空格）"
+        BridgeL10n.tr(
+            "锁屏密码需为 1–64 个可打印 ASCII 字符（含空格）",
+            "Screen unlock password must be 1–64 printable ASCII characters (spaces allowed)",
+        )
     }
 }
 
@@ -103,19 +106,27 @@ internal fun profileIdForCert(certSha256: String): String {
 internal fun parsePairingCode(code: String): ParsedPairingCode {
     val trimmed = code.trim()
     require(trimmed.startsWith(PAIRING_PREFIX)) {
-        "配对码格式无效，应以 $PAIRING_PREFIX 开头"
+        BridgeL10n.tr(
+            "配对码格式无效，应以 $PAIRING_PREFIX 开头",
+            "Invalid pairing code format; expected prefix $PAIRING_PREFIX",
+        )
     }
     val encoded = trimmed.removePrefix(PAIRING_PREFIX).trim()
-    require(encoded.isNotEmpty()) { "配对码内容为空" }
+    require(encoded.isNotEmpty()) { BridgeL10n.tr("配对码内容为空", "Pairing code is empty") }
     val decodedBytes = try {
         Base64.getUrlDecoder().decode(encoded)
     } catch (_: IllegalArgumentException) {
-        throw IllegalArgumentException("配对码 Base64 解码失败，请确认完整复制")
+        throw IllegalArgumentException(
+            BridgeL10n.tr(
+                "配对码 Base64 解码失败，请确认完整复制",
+                "Failed to decode pairing code (Base64). Please copy the full code",
+            ),
+        )
     }
     val obj: JsonObject = try {
         TunnelProtocol.json.parseToJsonElement(decodedBytes.decodeToString()).jsonObject
     } catch (_: Exception) {
-        throw IllegalArgumentException("配对码 JSON 解析失败")
+        throw IllegalArgumentException(BridgeL10n.tr("配对码 JSON 解析失败", "Failed to parse pairing code JSON"))
     }
     val primaryHost = obj["host"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
     val extraHosts = runCatching {
@@ -128,13 +139,13 @@ internal fun parsePairingCode(code: String): ParsedPairingCode {
     val adbPort = obj["adbPort"]?.jsonPrimitive?.intOrNull ?: 5555
     val pcName = obj["pc"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
 
-    require(hosts.isNotEmpty()) { "配对码缺少电脑地址 (host)" }
-    require(port in 1..65535) { "配对码端口无效 ($port)" }
-    require(token.length >= 16) { "配对码令牌无效" }
+    require(hosts.isNotEmpty()) { BridgeL10n.tr("配对码缺少电脑地址 (host)", "Pairing code is missing PC host") }
+    require(port in 1..65535) { BridgeL10n.tr("配对码端口无效 ($port)", "Invalid port in pairing code ($port)") }
+    require(token.length >= 16) { BridgeL10n.tr("配对码令牌无效", "Invalid token in pairing code") }
     require(sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' }) {
-        "配对码证书指纹无效"
+        BridgeL10n.tr("配对码证书指纹无效", "Invalid certificate fingerprint in pairing code")
     }
-    require(adbPort in 1..65535) { "配对码本地 ADB 端口无效 ($adbPort)" }
+    require(adbPort in 1..65535) { BridgeL10n.tr("配对码本地 ADB 端口无效 ($adbPort)", "Invalid local ADB port in pairing code ($adbPort)") }
 
     return ParsedPairingCode(
         host = hosts.first(),
@@ -263,14 +274,17 @@ internal class BridgeConfigStore(
         val existing = load()
         val currentExtras = if (extraHosts != null) extraHosts else existing.pcHosts.filterNot { it == existing.pcHost }
         val hosts = normalizeHosts(pcHost, currentExtras)
-        require(hosts.isNotEmpty()) { "请填写电脑 IP 或主机名" }
-        require(tunnelPort in 1..65535) { "隧道端口需在 1-65535 之间" }
-        require(localAdbPort in 1..65535) { "本地 ADB 端口需在 1-65535 之间" }
+        require(hosts.isNotEmpty()) { BridgeL10n.tr("请填写电脑 IP 或主机名", "Please enter a PC IP or hostname") }
+        require(tunnelPort in 1..65535) { BridgeL10n.tr("隧道端口需在 1-65535 之间", "Tunnel port must be between 1 and 65535") }
+        require(localAdbPort in 1..65535) { BridgeL10n.tr("本地 ADB 端口需在 1-65535 之间", "Local ADB port must be between 1 and 65535") }
 
         val finalCert = if (!certSha256.isNullOrBlank()) {
             val normalized = normalizeSha256Hex(certSha256)
             require(normalized.length == 64 && normalized.all { it in '0'..'9' || it in 'a'..'f' }) {
-                "证书 SHA-256 指纹需为 64 位十六进制字符"
+                BridgeL10n.tr(
+                    "证书 SHA-256 指纹需为 64 位十六进制字符",
+                    "Certificate SHA-256 fingerprint must be 64 hexadecimal characters",
+                )
             }
             normalized
         } else {
@@ -353,7 +367,7 @@ internal class BridgeConfigStore(
     fun selectProfile(profileId: String): BridgeSettings {
         val profiles = loadProfilesInternal()
         val chosen = profiles.firstOrNull { it.id == profileId }
-            ?: throw IllegalArgumentException("未找到指定电脑配置")
+            ?: throw IllegalArgumentException(BridgeL10n.tr("未找到指定电脑配置", "PC profile not found"))
         persistProfiles(profiles, chosen.id)
         syncLegacyMirror(chosen, token(chosen.id))
         return load()
@@ -382,9 +396,9 @@ internal class BridgeConfigStore(
 
     fun addHostToActive(rawHost: String): BridgeSettings {
         val candidate = normalizeHosts(rawHost)
-        require(candidate.isNotEmpty()) { "请输入有效的 IP 或主机名" }
+        require(candidate.isNotEmpty()) { BridgeL10n.tr("请输入有效的 IP 或主机名", "Please enter a valid IP or hostname") }
         val current = load()
-        require(current.effectiveHosts.isNotEmpty()) { "请先配对或保存一台电脑" }
+        require(current.effectiveHosts.isNotEmpty()) { BridgeL10n.tr("请先配对或保存一台电脑", "Please pair or save a PC first") }
         val merged = normalizeHosts(current.pcHost, current.effectiveHosts + candidate)
         return updateActiveHosts(merged)
     }
@@ -392,14 +406,14 @@ internal class BridgeConfigStore(
     fun removeHostFromActive(host: String): BridgeSettings {
         val current = load()
         val remaining = current.effectiveHosts.filterNot { it == host }
-        require(remaining.isNotEmpty()) { "至少需要保留一个连接地址" }
+        require(remaining.isNotEmpty()) { BridgeL10n.tr("至少需要保留一个连接地址", "At least one host address must be kept") }
         return updateActiveHosts(remaining)
     }
 
     fun promoteHostInActive(host: String): BridgeSettings {
         val current = load()
         val clean = host.trim()
-        require(clean.isNotEmpty() && clean in current.effectiveHosts) { "未找到指定地址" }
+        require(clean.isNotEmpty() && clean in current.effectiveHosts) { BridgeL10n.tr("未找到指定地址", "Host address not found") }
         val reordered = listOf(clean) + current.effectiveHosts.filterNot { it == clean }
         return updateActiveHosts(reordered)
     }
