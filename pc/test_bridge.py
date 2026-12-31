@@ -17,7 +17,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from bridge_server import BridgeServer
+from bridge_server import BridgeServer, print_banner, pairing_qr
 from config import decode_pairing_code, encode_pairing_code, load_or_create_config
 from protocol import (
     FRAME_CLOSE,
@@ -116,6 +116,24 @@ class BridgeServerTest(unittest.IsolatedAsyncioTestCase):
         result = json.loads(body)
         self.assertNotIn("credential", result)
         return result
+
+    async def test_banner_hides_codes_and_oversized_payload_allows_manual_fallback(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            print_banner(self.server)
+        self.assertNotIn("TBRIDGE1:", output.getvalue())
+        self.assertIsNone(pairing_qr("x" * 5000))
+
+    async def test_pairing_qr_is_local_explicit_and_uses_existing_multi_address_code(self):
+        self.assertNotIn("pairingCodes", json.loads((await self._http("/api/status"))[1]))
+        self.assertEqual((await self._http("/api/pairing", "POST", {}))[0], 403)
+        with patch("bridge_server.discover_host_ips", return_value=[("LAN", "192.168.1.2"), ("VPN", "100.64.0.2")]):
+            status, text = await self._http("/api/pairing", "POST", {"X-Bridge-CSRF": self.server.csrf_token})
+        self.assertEqual(status, 200)
+        data = json.loads(text)
+        self.assertTrue(data["qr"].startswith("data:image/svg+xml;base64,"))
+        self.assertEqual(len(data["pairingCodes"][0]["hosts"]), 2)
+        self.assertTrue(data["pairingCodes"][0]["code"].startswith("TBRIDGE1:"))
 
     async def test_browser_csrf_for_all_posts_and_loopback_cli(self):
         token = self.server.csrf_token

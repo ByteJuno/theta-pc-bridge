@@ -105,7 +105,7 @@ internal fun profileIdForCert(certSha256: String): String {
 
 internal fun parsePairingCode(code: String): ParsedPairingCode {
     val trimmed = code.trim()
-    require(trimmed.startsWith(PAIRING_PREFIX)) {
+    require(trimmed.length <= 8192 && trimmed.startsWith(PAIRING_PREFIX)) {
         BridgeL10n.tr(
             "配对码格式无效，应以 $PAIRING_PREFIX 开头",
             "Invalid pairing code format; expected prefix $PAIRING_PREFIX",
@@ -128,6 +128,7 @@ internal fun parsePairingCode(code: String): ParsedPairingCode {
     } catch (_: Exception) {
         throw IllegalArgumentException(BridgeL10n.tr("配对码 JSON 解析失败", "Failed to parse pairing code JSON"))
     }
+    require("v" !in obj || obj["v"]?.jsonPrimitive?.intOrNull == 1)
     val primaryHost = obj["host"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
     val extraHosts = runCatching {
         obj["hosts"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
@@ -139,6 +140,10 @@ internal fun parsePairingCode(code: String): ParsedPairingCode {
     val adbPort = obj["adbPort"]?.jsonPrimitive?.intOrNull ?: 5555
     val pcName = obj["pc"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
 
+    require(hosts.all { host ->
+        host.length <= 253 && host.all { it.isLetterOrDigit() || it in ".-_:%[]" }
+    })
+    require(pcName.none { it.isISOControl() || it.category == CharCategory.FORMAT })
     require(hosts.isNotEmpty()) { BridgeL10n.tr("配对码缺少电脑地址 (host)", "Pairing code is missing PC host") }
     require(port in 1..65535) { BridgeL10n.tr("配对码端口无效 ($port)", "Invalid port in pairing code ($port)") }
     require(token.length >= 16) { BridgeL10n.tr("配对码令牌无效", "Invalid token in pairing code") }
@@ -347,7 +352,10 @@ internal class BridgeConfigStore(
             name = parsed.pcName.ifBlank { if (existingIdx >= 0) profiles[existingIdx].name else "" },
             hosts = mergedHosts,
             tunnelPort = parsed.port,
-            localAdbPort = parsed.localAdbPort,
+            // A local wireless debugging port is chosen on the phone, not on the PC.
+            localAdbPort = profiles.getOrNull(existingIdx)?.localAdbPort
+                ?: current.localAdbPort.takeIf { it != 5555 && parsed.localAdbPort == 5555 }
+                ?: parsed.localAdbPort,
             certSha256 = parsed.certSha256,
             hasToken = true,
         )

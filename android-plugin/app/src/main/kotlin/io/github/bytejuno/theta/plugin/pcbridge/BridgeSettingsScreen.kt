@@ -156,6 +156,51 @@ internal fun BridgeSettingsScreen(
     }
 
     val tokens = ThetaUi.tokens
+    val pairing = remember {
+        // Older hosts still provide the manual connection form.
+        try { io.github.bytejuno.thetacore.sdk.ui.LocalThetaPairing }
+        catch (_: NoClassDefFoundError) { null }
+    }?.current
+    var pairingBusy by remember { mutableStateOf(false) }
+    fun connectPair(raw: String) {
+        if (pairingBusy) return
+        pairingBusy = true
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    configStore.applyPairingCode(raw)
+                }
+                syncFields(updated)
+                currentPage = BridgePage.OVERVIEW
+                client.configChanged().join()
+                pairingInput = ""
+                val hostSummary = if (updated.effectiveHosts.size > 1) {
+                    BridgeL10n.tr(
+                        "${updated.pcHost} 等 ${updated.effectiveHosts.size} 个地址",
+                        "${updated.pcHost} (+${updated.effectiveHosts.size - 1} more)",
+                        appContext,
+                    )
+                } else "${updated.pcHost}:${updated.tunnelPort}"
+                showFeedback(
+                    BridgeL10n.tr(
+                        "配对成功，正在连接 $hostSummary",
+                        "Paired. Connecting to $hostSummary",
+                        appContext,
+                    ),
+                )
+                val after = client.status.value
+                if (after.runtimeMode != RuntimeMode.ROOT_DAEMON && after.phase == ConnectionPhase.DISCONNECTED) {
+                    client.connect()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showFeedback(BridgeL10n.tr("配对失败，请检查配对码", "Pairing failed. Check the code.", appContext), isError = true)
+            } finally {
+                pairingBusy = false
+            }
+        }
+    }
     if (showPairingDialog) {
         ThetaDialog(
             title = bridgeUiTr("配对新电脑", "Pair new PC"),
@@ -165,36 +210,7 @@ internal fun BridgeSettingsScreen(
             onConfirm = {
                 val raw = pairingInput
                 showPairingDialog = false
-                scope.launch {
-                    try {
-                        val updated = withContext(Dispatchers.IO) {
-                            configStore.applyPairingCode(raw)
-                        }
-                        syncFields(updated)
-                        client.configChanged().join()
-                        pairingInput = ""
-                        val hostSummary = if (updated.effectiveHosts.size > 1) {
-                            BridgeL10n.tr(
-                                "${updated.pcHost} 等 ${updated.effectiveHosts.size} 个地址",
-                                "${updated.pcHost} (+${updated.effectiveHosts.size - 1} more)",
-                                appContext,
-                            )
-                        } else "${updated.pcHost}:${updated.tunnelPort}"
-                        showFeedback(
-                            BridgeL10n.tr(
-                                "配对成功，正在连接 $hostSummary",
-                                "Paired. Connecting to $hostSummary",
-                                appContext,
-                            ),
-                        )
-                        val after = client.status.value
-                        if (after.runtimeMode != RuntimeMode.ROOT_DAEMON && after.phase == ConnectionPhase.DISCONNECTED) {
-                            client.connect()
-                        }
-                    } catch (e: Exception) {
-                        showFeedback(e.message ?: BridgeL10n.tr("配对码无效", "Invalid pairing code", appContext), isError = true)
-                    }
-                }
+                connectPair(raw)
             },
             dismissLabel = bridgeUiTr("取消", "Cancel"),
             onDismiss = { showPairingDialog = false },
@@ -211,6 +227,7 @@ internal fun BridgeSettingsScreen(
                 ThetaTextField(
                     value = pairingInput,
                     onValueChange = { pairingInput = it },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     label = { Text(bridgeUiTr("粘贴配对码", "Paste pairing code")) },
                     placeholder = { Text("TBRIDGE1:...") },
                     singleLine = true,
@@ -218,6 +235,58 @@ internal fun BridgeSettingsScreen(
                 )
             }
         }
+    }
+
+    @Composable
+    fun WirelessSetup() {
+        WirelessPortCard(
+            scanning = scanning,
+            discovered = discovered,
+            onScanMdns = {
+                scope.launch {
+                    scanning = true
+                    discovered = emptyList()
+                    try {
+                        discovered = AdbMdnsDiscovery(appContext).discover()
+                        showFeedback(
+                            if (discovered.isEmpty()) {
+                                BridgeL10n.tr(
+                                    "未发现无线调试服务，请开启本机无线调试并连接 Wi-Fi",
+                                    "No Wireless Debugging service found. Enable Wireless Debugging and connect to Wi-Fi",
+                                    appContext,
+                                )
+                            } else {
+                                BridgeL10n.tr(
+                                    "发现 ${discovered.size} 个服务，可点击应用本机端口",
+                                    "Found ${discovered.size} service(s). Tap to apply the local port",
+                                    appContext,
+                                )
+                            },
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        showFeedback(e.message ?: BridgeL10n.tr("扫描失败", "Scan failed", appContext), true)
+                    } finally { scanning = false }
+                }
+            },
+            onApplyMdnsPort = { port ->
+                scope.launch {
+                    configStore.setLocalAdbPort(port)
+                    localAdbPortText = port.toString()
+                    saved = configStore.load()
+                    client.configChanged().join()
+                    showFeedback(
+                        client.status.value.lastError ?: BridgeL10n.tr(
+                            "已保存本机无线调试端口 $port",
+                            "Saved local Wireless Debugging port $port",
+                            appContext,
+                        ),
+                        client.status.value.lastError != null,
+                    )
+                }
+            },
+        )
     }
 
     val hostBack = ThetaUi.onBack
@@ -234,7 +303,7 @@ internal fun BridgeSettingsScreen(
         ThetaSettingsPage(
             title = pageTitle,
             onBack = pageBack,
-            subtitle = if (page == BridgePage.OVERVIEW) {
+            subtitle = if (page == BridgePage.OVERVIEW && saved.isConfigured) {
                 when (status.runtimeMode) {
                     RuntimeMode.ROOT_DAEMON -> bridgeUiTr("Root 守护", "Root daemon")
                     RuntimeMode.HOST_KEEP_ALIVE -> bridgeUiTr("宿主保活", "Host keep-alive")
@@ -259,8 +328,28 @@ internal fun BridgeSettingsScreen(
                 }
             }
 
+            val initialSetup = !saved.isConfigured && status.phase != ConnectionPhase.CONNECTED
+            if (pairing != null && ((page == BridgePage.OVERVIEW && initialSetup) || page == BridgePage.PROFILES)) {
+                MiuixCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(bridgeUiTr("连接电脑", "Connect a PC"), style = MaterialTheme.typography.titleMedium)
+                        Text(bridgeUiTr("打开电脑上的桥接面板，选择「显示二维码」。同一电脑的备用地址会自动合并。",
+                            "Choose Show QR on the PC dashboard. Backup addresses merge automatically."),
+                            style = MaterialTheme.typography.bodySmall, color = tokens.onSurfaceVariant)
+                        pairing.Actions(!pairingBusy, { raw ->
+                            runCatching {
+                                val pc = parsePairingCode(raw)
+                                pc.hosts.joinToString("\n") { host -> "$host:${pc.port}" } + "\nSHA-256  " + pc.certSha256
+                            }.getOrNull()
+                        }, ::connectPair)
+                    }
+                }
+            }
             when (page) {
                 BridgePage.OVERVIEW -> OverviewPage(
+                    initialSetup = initialSetup,
+                    rootAvailable = rootAvailable == true,
+                    wirelessSetup = { WirelessSetup() },
                     status = status,
                     saved = saved,
                     nowMs = nowMs,
@@ -268,7 +357,7 @@ internal fun BridgeSettingsScreen(
                     rootOutdated = rootOutdated,
                     localAdbPortText = localAdbPortText,
                     client = client,
-                    onOpenPairing = { showPairingDialog = true },
+                    onOpenPairing = if (pairing == null) ({ showPairingDialog = true }) else null,
                     onNavigate = { currentPage = it },
                     onFeedback = ::showFeedback,
                 )
@@ -342,8 +431,7 @@ internal fun BridgeSettingsScreen(
                     batteryUnrestricted = batteryUnrestricted,
                     keepAlive = keepAlive,
                     busy = busy,
-                    scanning = scanning,
-                    discovered = discovered,
+                    wirelessSetup = { WirelessSetup() },
                     onInstallDaemon = {
                         scope.launch {
                             busy = true
@@ -401,48 +489,6 @@ internal fun BridgeSettingsScreen(
                             saved = configStore.load()
                         }
                     },
-                    onScanMdns = {
-                        scope.launch {
-                            scanning = true
-                            discovered = emptyList()
-                            try {
-                                discovered = AdbMdnsDiscovery(appContext).discover()
-                                showFeedback(
-                                    if (discovered.isEmpty()) {
-                                        BridgeL10n.tr(
-                                            "未发现无线调试服务，请开启本机无线调试并连接 Wi-Fi",
-                                            "No Wireless Debugging service found. Enable Wireless Debugging and connect to Wi-Fi",
-                                            appContext,
-                                        )
-                                    } else {
-                                        BridgeL10n.tr(
-                                            "发现 ${discovered.size} 个服务，可点击应用本机端口",
-                                            "Found ${discovered.size} service(s). Tap to apply the local port",
-                                            appContext,
-                                        )
-                                    },
-                                )
-                            } catch (e: Exception) {
-                                showFeedback(e.message ?: BridgeL10n.tr("扫描失败", "Scan failed", appContext), true)
-                            } finally { scanning = false }
-                        }
-                    },
-                    onApplyMdnsPort = { port ->
-                        scope.launch {
-                            configStore.setLocalAdbPort(port)
-                            localAdbPortText = port.toString()
-                            saved = configStore.load()
-                            client.configChanged().join()
-                            showFeedback(
-                                client.status.value.lastError ?: BridgeL10n.tr(
-                                    "已保存本机无线调试端口 $port",
-                                    "Saved local Wireless Debugging port $port",
-                                    appContext,
-                                ),
-                                client.status.value.lastError != null,
-                            )
-                        }
-                    },
                     onOpenBattery = { openSystemSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
                     onOpenAppSettings = { openSystemSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, true) },
                 )
@@ -464,7 +510,61 @@ internal fun BridgeSettingsScreen(
 }
 
 @Composable
+private fun WirelessPortCard(
+    scanning: Boolean,
+    discovered: List<AdbMdnsService>,
+    onScanMdns: () -> Unit,
+    onApplyMdnsPort: (Int) -> Unit,
+) {
+    MiuixSectionTitle(bridgeUiTr("手机无线调试", "Wireless debugging"))
+    MiuixCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                bridgeUiTr("使用无线调试时，先在系统中完成配对，再选择本机的连接端口。已使用固定端口可跳过。",
+                    "For wireless debugging, pair in Android settings first, then select this device’s connection port. Skip for a fixed port."),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ThetaSecondaryButton(
+                onClick = onScanMdns,
+                enabled = !scanning,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (scanning) bridgeUiTr("正在扫描（约 5 秒）…", "Scanning (~5s)…") else bridgeUiTr("扫描本机无线调试端口", "Scan local Wireless Debugging port"))
+            }
+            discovered.forEach { service ->
+                MiuixDivider(insetStart = 0.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(service.serviceName, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${service.host}:${service.port} · ${if (service.isLocal) bridgeUiTr("本机", "This device") else bridgeUiTr("其他设备", "Other device")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        enabled = service.isLocal,
+                        onClick = { onApplyMdnsPort(service.port) },
+                    ) { Text(bridgeUiTr("应用端口", "Use port")) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun OverviewPage(
+    initialSetup: Boolean,
+    rootAvailable: Boolean,
+    wirelessSetup: @Composable () -> Unit,
     status: BridgeStatusSnapshot,
     saved: BridgeSettings,
     nowMs: Long,
@@ -472,14 +572,14 @@ private fun OverviewPage(
     rootOutdated: Boolean,
     localAdbPortText: String,
     client: BridgeTunnelClient,
-    onOpenPairing: () -> Unit,
+    onOpenPairing: (() -> Unit)?,
     onNavigate: (BridgePage) -> Unit,
     onFeedback: (String, Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val isZh = BridgeL10n.isChineseUi()
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    MiuixCard {
+    if (!initialSetup) MiuixCard {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -522,7 +622,7 @@ private fun OverviewPage(
                                         if (isZh) " (+${saved.effectiveHosts.size - 1} 备用)" else " (+${saved.effectiveHosts.size - 1} backup)"
                                     } else ""
                                     if (isZh) "目标 ${saved.pcHost}:${saved.tunnelPort}$extra" else "Target ${saved.pcHost}:${saved.tunnelPort}$extra"
-                                } else bridgeUiTr("请点击下方「配对新电脑」导入配对码", "Tap \"Pair new PC\" below to import a pairing code")
+                                } else bridgeUiTr("请先扫描电脑端二维码或粘贴配对码", "Scan or paste a pairing code")
                         }
                         Text(
                             text = subtitle,
@@ -674,7 +774,7 @@ private fun OverviewPage(
                 ) { Text(bridgeUiTr("探测", "Probe"), maxLines = 1, softWrap = false) }
             }
 
-            if (status.localAdbProbe == LocalAdbProbeState.UNREACHABLE) {
+            if (rootAvailable && status.localAdbProbe == LocalAdbProbeState.UNREACHABLE) {
                 ThetaSecondaryButton(
                     onClick = {
                         scope.launch {
@@ -696,6 +796,8 @@ private fun OverviewPage(
         }
     }
 
+    if (initialSetup || status.localAdbProbe == LocalAdbProbeState.UNREACHABLE) wirelessSetup()
+
     // 2. Group: Connection
     MiuixSectionTitle(bridgeUiTr("连接", "Connection"))
     MiuixCard {
@@ -707,19 +809,23 @@ private fun OverviewPage(
                 if (isZh) "$activeName · 当前命中 ${status.pcHost}" else "$activeName · connected via ${status.pcHost}"
             else -> if (isZh) "$activeName · $hostCount 个候选地址" else "$activeName · $hostCount address(es)"
         }
-        MiuixArrowRow(
-            title = bridgeUiTr("已保存的电脑与地址", "Saved PCs & addresses"),
-            summary = profileSummary,
-            valueText = if (saved.profiles.isNotEmpty()) (if (isZh) "${saved.profiles.size} 台" else "${saved.profiles.size}") else null,
-            onClick = { onNavigate(BridgePage.PROFILES) },
-        )
-        MiuixDivider()
-        MiuixArrowRow(
-            title = bridgeUiTr("配对新电脑", "Pair new PC"),
-            summary = bridgeUiTr("粘贴电脑端 TBRIDGE1: 配对码（同电脑自动合并多地址）", "Paste TBRIDGE1: pairing code from PC (merges addresses automatically)"),
-            onClick = onOpenPairing,
-        )
-        MiuixDivider()
+        if (!initialSetup || saved.profiles.isNotEmpty()) {
+            MiuixArrowRow(
+                title = bridgeUiTr("电脑管理与配对", "Manage and pair PCs"),
+                summary = profileSummary,
+                valueText = if (saved.profiles.isNotEmpty()) (if (isZh) "${saved.profiles.size} 台" else "${saved.profiles.size}") else null,
+                onClick = { onNavigate(BridgePage.PROFILES) },
+            )
+            MiuixDivider()
+        }
+        if (onOpenPairing != null) {
+            MiuixArrowRow(
+                title = bridgeUiTr("配对新电脑", "Pair new PC"),
+                summary = bridgeUiTr("粘贴电脑端 TBRIDGE1: 配对码（同电脑自动合并多地址）", "Paste TBRIDGE1: pairing code from PC (merges addresses automatically)"),
+                onClick = onOpenPairing,
+            )
+            MiuixDivider()
+        }
         MiuixArrowRow(
             title = bridgeUiTr("手动连接配置", "Manual connection"),
             summary = if (isZh) "隧道端口 ${saved.tunnelPort} · 手机 ADB ${saved.localAdbPort} · ${saved.deviceName}"
@@ -822,7 +928,7 @@ private fun SavedProfilesSubpage(
                 Text(bridgeUiTr("暂无已保存的电脑", "No saved PCs"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
                     bridgeUiTr(
-                        "返回概览页点击「配对新电脑」，粘贴电脑端 TBRIDGE1: 配对码即可添加。",
+                        "返回概览页扫码或粘贴 TBRIDGE1: 配对码。",
                         "Go back to Overview, tap \"Pair new PC\", and paste the TBRIDGE1: pairing code from your PC.",
                     ),
                     style = MaterialTheme.typography.bodySmall,
@@ -1096,14 +1202,11 @@ private fun BackgroundSubpage(
     batteryUnrestricted: Boolean,
     keepAlive: Boolean,
     busy: Boolean,
-    scanning: Boolean,
-    discovered: List<AdbMdnsService>,
+    wirelessSetup: @Composable () -> Unit,
     onInstallDaemon: () -> Unit,
     onStopDaemon: () -> Unit,
     onUninstallDaemon: () -> Unit,
     onToggleKeepAlive: (Boolean) -> Unit,
-    onScanMdns: () -> Unit,
-    onApplyMdnsPort: (Int) -> Unit,
     onOpenBattery: () -> Unit,
     onOpenAppSettings: () -> Unit,
 ) {
@@ -1202,42 +1305,7 @@ private fun BackgroundSubpage(
         )
     }
 
-    MiuixSectionTitle(bridgeUiTr("无线调试端口发现 (mDNS)", "Wireless Debugging discovery (mDNS)"))
-    MiuixCard {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ThetaSecondaryButton(
-                onClick = onScanMdns,
-                enabled = !scanning,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (scanning) bridgeUiTr("正在扫描（约 5 秒）…", "Scanning (~5s)…") else bridgeUiTr("扫描本机无线调试端口", "Scan local Wireless Debugging port"))
-            }
-            discovered.forEach { service ->
-                MiuixDivider(insetStart = 0.dp)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(service.serviceName, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "${service.host}:${service.port} · ${if (service.isLocal) bridgeUiTr("本机", "This device") else bridgeUiTr("其他设备", "Other device")}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(
-                        enabled = service.isLocal,
-                        onClick = { onApplyMdnsPort(service.port) },
-                    ) { Text(bridgeUiTr("应用端口", "Use port")) }
-                }
-            }
-        }
-    }
+    wirelessSetup()
 }
 
 @Composable

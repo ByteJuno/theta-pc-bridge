@@ -109,6 +109,11 @@ class PcBridgeTest {
         val store = BridgeConfigStore(MemoryPrefs(), MemorySecrets())
         assertFalse(store.load().isConfigured)
 
+        for (bad in listOf(rawJson.replace("100.64.0.9", "user@pc"), rawJson.replace("\"v\":1", "\"v\":2"))) {
+            val value = PAIRING_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bad.encodeToByteArray())
+            assertTrue(runCatching { store.applyPairingCode(value) }.isFailure)
+            assertFalse(store.load().isConfigured)
+        }
         val saved = store.applyPairingCode(code)
         assertTrue(saved.isConfigured)
         assertEquals("100.64.0.9", saved.pcHost)
@@ -463,14 +468,18 @@ class PcBridgeTest {
             return PAIRING_PREFIX + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payload.encodeToByteArray())
         }
 
+        store.setLocalAdbPort(36101)
         // 1. Pair PC-A with Tailscale + LAN hosts
         val s1 = store.applyPairingCode(pairingCode("100.64.0.1", listOf("100.64.0.1", "192.168.1.10"), tokenA, certA, "PC-A"))
+        assertEquals(36101, s1.localAdbPort)
+        store.setLocalAdbPort(36102)
         assertEquals(1, s1.profiles.size)
         assertEquals(listOf("100.64.0.1", "192.168.1.10"), s1.effectiveHosts)
         assertEquals(tokenA, store.token())
 
         // 2. Pair same PC-A again with a new Wi-Fi LAN IP -> merges into same profile, no duplicate!
         val s2 = store.applyPairingCode(pairingCode("10.18.129.235", listOf("10.18.129.235"), tokenA, certA, "PC-A"))
+        assertEquals(36102, s2.localAdbPort)
         assertEquals(1, s2.profiles.size)
         assertEquals(listOf("10.18.129.235", "100.64.0.1", "192.168.1.10"), s2.effectiveHosts)
 
@@ -687,6 +696,7 @@ class PcBridgeTest {
             "--adb-port", localAdbPort.toString(),
             "--web-port", webPort.toString(),
             "--state-dir", stateDir.absolutePath,
+            "--show-pairing-code",
             "--no-adb",
         ).directory(resolvedScript.parentFile).redirectErrorStream(true).start()
 
