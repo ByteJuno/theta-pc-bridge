@@ -58,7 +58,7 @@ from protocol import (
     read_frame,
 )
 
-SERVER_VERSION = "1.3.0"
+SERVER_VERSION = "1.5.0"
 KEYGUARD_COMMAND = (
     "dumpsys window 2>/dev/null | grep -m1 -E "
     "'mDreamingLockscreen=|isStatusBarKeyguard=|mShowingLockscreen='"

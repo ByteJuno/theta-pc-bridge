@@ -84,8 +84,8 @@ android {
         applicationId = "io.github.bytejuno.theta.plugin.pcbridge"
         minSdk = 33
         targetSdk = 37
-        versionCode = 10
-        versionName = "1.4.1"
+        versionCode = 11
+        versionName = "1.5.0"
     }
 
     signingConfigs {
