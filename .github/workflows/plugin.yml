@@ -5,10 +5,20 @@ on:
   pull_request:
     paths: ['android-plugin/**', 'pc/**', '.github/workflows/plugin.yml']
   workflow_dispatch:
+    inputs:
+      verify_release:
+        description: "Optional market tag to attest (e.g. v1.0.0). Leave blank for a normal build."
+        type: string
+        required: false
+      build_run_id:
+        description: "Successful main push run that built the specified release"
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.verify_release
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -62,6 +72,7 @@ jobs:
           if-no-files-found: error
 
   pc-tests:
+    if: github.event_name != 'workflow_dispatch' || !inputs.verify_release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -76,3 +87,62 @@ jobs:
         working-directory: pc
         run: |
           python -B -X utf8 -c "import unittest, test_bridge as t; c = t.BridgeServerTest; names = unittest.defaultTestLoader.getTestCaseNames(c); suite = unittest.TestSuite(c(n) for n in names if not n.startswith('test_phone_cli_')); result = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(not result.wasSuccessful())"
+
+  attest-market-apk:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.verify_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # Only attest a re-signed copy of an APK built by this repository's
+      # successful main push workflow. Never run code from the release.
+      - name: Check the release against its main build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.build_run_id }}
+          TAG: ${{ inputs.verify_release }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          repo="$GITHUB_REPOSITORY"
+          apk="theta-pc-bridge-${TAG#v}.apk"
+          gh api "repos/$repo/actions/runs/$RUN_ID" > run.json
+          commit="$(jq -er 'select(.path == ".github/workflows/plugin.yml" and
+            .event == "push" and .head_branch == "main" and .conclusion == "success")
+            | .head_sha' run.json)"
+          gh release view "$TAG" -R "$repo" --json targetCommitish,tagName > release.json
+          jq -e --arg commit "$commit" --arg tag "$TAG" \
+            '.targetCommitish == $commit and .tagName == $tag' release.json
+          gh run download "$RUN_ID" -R "$repo" -n pc-bridge -D ci
+          gh release download "$TAG" -R "$repo" -p "$apk" -D release
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          "$signer" verify "ci/app-release.apk"
+          "$signer" verify --print-certs "release/$apk" \
+            | grep -Fi 'certificate SHA-256 digest: 0a03e9518759eb79fcb57b6264010ed1eff1193d5eea23facfbc75378b2ddf6b'
+          python3 -I - "$TAG" "release/$apk" <<'PY'
+          import json, sys, zipfile
+          with zipfile.ZipFile("ci/app-release.apk") as build, zipfile.ZipFile(sys.argv[2]) as signed:
+              for archive in (build, signed):
+                  if len(set(archive.namelist())) != len(archive.namelist()):
+                      raise SystemExit("Duplicate APK entries")
+              if set(build.namelist()) != set(signed.namelist()):
+                  raise SystemExit("APK entry list differs")
+              for path in build.namelist():
+                  if build.read(path) != signed.read(path):
+                      raise SystemExit("APK content differs")
+              manifest = json.loads(signed.read("assets/theta-plugin.json"))
+              if manifest["id"] != "io.github.bytejuno.theta.plugin.pcbridge" or "v" + manifest["version"] != sys.argv[1]:
+                  raise SystemExit("Unexpected plugin or version")
+          PY
+          jq '{sourceCommit: .head_sha, buildRun: .html_url, buildWorkflow: .path}' run.json > verification.json
+      - name: Attest verified market APK
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.apk
+          predicate-type: https://github.com/ByteJuno/theta-plugins/verified-apk/v1
+          predicate-path: verification.json
+          create-storage-record: false
