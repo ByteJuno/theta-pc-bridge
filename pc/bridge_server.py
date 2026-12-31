@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import collections
+import base64
+import io
 import datetime
 import hmac
 import json
@@ -274,6 +276,25 @@ class PhoneTunnelSession:
             self.rtt_ms = max(0, now_ms - ts_ms)
 
 
+def pairing_qr(code: str) -> str | None:
+    """Return a local SVG data URL. A missing optional encoder never disables manual pairing."""
+    try:
+        import qrcode
+        from qrcode.image.svg import SvgPathImage
+        from qrcode.exceptions import DataOverflowError
+    except ImportError:
+        return None
+    try:
+        image = qrcode.make(code, image_factory=SvgPathImage, border=4, box_size=6)
+        data = io.BytesIO()
+        image.save(data)
+        # Keep edges square even when the dashboard scales a dense multi-host code.
+        svg = data.getvalue().replace(b"<svg ", b'<svg shape-rendering="crispEdges" ', 1)
+        return "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
+    except (ValueError, OverflowError, DataOverflowError):
+        return None
+
+
 class BridgeServer:
     def __init__(self, config: BridgeConfig, enable_adb_auto: bool = True) -> None:
         self.config = config
@@ -426,7 +447,6 @@ class BridgeServer:
             "adbState": self.adb_state,
             "adbModel": self.adb_model,
             "lastError": self.last_error,
-            "pairingCodes": self.pairing_entries(ips),
             "events": list(self.events),
         }
 
@@ -814,9 +834,14 @@ class BridgeServer:
                 await self._send_http(writer, "200 OK", "text/html; charset=utf-8", page.encode("utf-8"))
                 return
             if method == "GET" and path == "/api/status":
-                # Network interface discovery can block for seconds on Windows.
-                ips = await asyncio.to_thread(discover_host_ips)
-                result = self.status_snapshot(ips)
+                result = self.status_snapshot()
+            elif method == "POST" and path == "/api/pairing":
+                if not hmac.compare_digest(headers.get("x-bridge-csrf", "").encode(), self.csrf_token.encode()):
+                    await self._send_http(writer, "403 Forbidden", "text/plain", b"Forbidden")
+                    return
+                entries = self.pairing_entries(await asyncio.to_thread(discover_host_ips))
+                qr = await asyncio.to_thread(pairing_qr, entries[0]["code"]) if entries else None
+                result = {"pairingCodes": entries, "qr": qr}
             elif method == "POST" and path == "/api/adb/reconnect":
                 result = {"ok": True, "message": await self.trigger_adb_connect(reconnect=True)}
             elif method == "POST" and path == "/api/token/rotate":
@@ -862,7 +887,7 @@ class BridgeServer:
         await writer.drain()
 
 
-def print_banner(server: BridgeServer) -> None:
+def print_banner(server: BridgeServer, show_pairing_code: bool = False) -> None:
     print("=" * 72)
     print(f"  Theta PC Bridge v{SERVER_VERSION}  ({server.config.pc_name})")
     print(f"  TLS 隧道监听 : {server.config.tunnel_host}:{server.config.tunnel_port}")
@@ -871,10 +896,15 @@ def print_banner(server: BridgeServer) -> None:
         print(f"  状态面板地址 : http://127.0.0.1:{server.config.web_port}")
     print(f"  证书 SHA-256 : {server.config.cert_sha256}")
     print("-" * 72)
-    print("  手机 Theta → 扩展 → 电脑桥接 → 粘贴以下任意一条配对码：")
-    for item in server.pairing_entries():
-        print(f"  [{item['label']} {item['host']}]")
-        print(f"    {item['code']}")
+    if show_pairing_code:
+        print("  手机 Theta → 扩展 → 电脑桥接 → 粘贴以下任意一条配对码：")
+        for item in server.pairing_entries():
+            print(f"  [{item['label']} {item['host']}]")
+            print(f"    {item['code']}")
+    elif server.config.web_port > 0:
+        print("  在本机面板点击「显示二维码」，用 Theta → 电脑桥接 → 扫码连接。")
+    else:
+        print("  使用 --show-pairing-code 可在可信终端输出配对码。")
     print("=" * 72, flush=True)
 
 
@@ -891,7 +921,7 @@ async def run_cli(args: argparse.Namespace) -> None:
         rotate_token(config)
     server = BridgeServer(config=config, enable_adb_auto=not args.no_adb)
     await server.start()
-    print_banner(server)
+    print_banner(server, args.show_pairing_code)
     try:
         while True:
             await asyncio.sleep(3600)
@@ -909,6 +939,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--adb-port", type=int, default=18583, help="Local ADB port on 127.0.0.1 (default: 18583)")
     parser.add_argument("--web-port", type=int, default=18585, help="Local status web dashboard port (default: 18585)")
     parser.add_argument("--state-dir", default=str(default_state), help="Directory for cert/key/token")
+    parser.add_argument("--show-pairing-code", action="store_true", help="Print private pairing codes to this terminal")
     parser.add_argument("--rotate-token", action="store_true", help="Generate a fresh pairing token before starting")
     parser.add_argument("--no-adb", action="store_true", help="Disable automatic adb connect polling")
     args = parser.parse_args(argv)

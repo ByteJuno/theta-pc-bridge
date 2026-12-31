@@ -77,6 +77,9 @@ DASHBOARD_HTML = r"""<!doctype html>
     opacity: 0; transition: opacity .2s; pointer-events: none; font-size: 13px;
   }
   .toast.show { opacity: 1; }
+  .pair-qr { display:block; width:min(432px,100%); margin:16px auto; background:#fff; }
+  .pair-note { margin:10px 0; font-size:14px; text-align:center; color:var(--muted); }
+  #pairList .code-box { justify-content:space-between; gap:8px; flex-wrap:wrap; }
 </style>
 </head>
 <body>
@@ -128,13 +131,14 @@ DASHBOARD_HTML = r"""<!doctype html>
 
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
-      <h2 style="margin:0;">手机配对码（复制到 Theta → 扩展 → 电脑桥接 → 粘贴配对码）</h2>
+      <h2 style="margin:0;">连接新手机</h2>
       <div class="actions">
+        <button id="pairToggle" onclick="togglePairing()">显示二维码</button>
         <button class="secondary" onclick="reconnectAdb()">重连本地 ADB</button>
         <button class="danger" onclick="rotateToken()">重置配对令牌</button>
       </div>
     </div>
-    <div id="pairList"></div>
+    <div id="pairList" hidden></div>
     <div class="kv" style="margin-top:12px;">
       <div class="k">隧道监听</div><div class="v" id="tunnelListen">--</div>
       <div class="k">证书 SHA-256</div><div class="v" id="certSha">--</div>
@@ -191,8 +195,63 @@ async function reconnectAdb() {
   await post('/api/adb/reconnect', '已触发 ADB 重连');
   refresh();
 }
+let pairingTimer, pairingSequence = 0;
+function hidePairing() {
+  ++pairingSequence;
+  clearTimeout(pairingTimer);
+  const box = document.getElementById('pairList');
+  box.hidden = true;
+  box.replaceChildren();
+  const toggle = document.getElementById('pairToggle');
+  toggle.textContent = '显示二维码';
+  toggle.disabled = false;
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) hidePairing(); });
+window.addEventListener('pagehide', hidePairing);
+async function togglePairing() {
+  const box = document.getElementById('pairList');
+  if (!box.hidden) return hidePairing();
+  const toggle = document.getElementById('pairToggle');
+  const seq = ++pairingSequence;
+  toggle.disabled = true;
+  try {
+    const res = await fetch('/api/pairing', {method:'POST', headers:{'X-Bridge-CSRF':'__BRIDGE_CSRF__'}});
+    if (!res.ok) throw new Error();
+    const {qr, pairingCodes: entries} = await res.json();
+    if (seq !== pairingSequence) return;
+    const note = document.createElement('p');
+    note.className = 'pair-note';
+    note.textContent = qr ? 'Theta → 电脑桥接 → 扫码连接 · 60 秒后隐藏，请勿分享' : '在 Theta 的电脑桥接中粘贴配对码';
+    box.append(note);
+    if (qr) {
+      const image = document.createElement('img');
+      image.src = qr;
+      image.alt = '电脑桥接配对二维码';
+      image.className = 'pair-qr';
+      box.append(image);
+    }
+    entries.forEach((entry, i) => {
+      const row = document.createElement('div'); row.className = 'code-box';
+      const tag = document.createElement('span'); tag.className = 'tag';
+      tag.textContent = (i === 0 ? '推荐 · ' : '') + entry.label + ' · ' + entry.host;
+      const copy = document.createElement('button');
+      copy.className = 'secondary'; copy.textContent = '复制配对码';
+      copy.onclick = () => copyText(entry.code, entry.label);
+      row.append(tag, copy);
+      box.append(row);
+    });
+    box.hidden = false;
+    toggle.textContent = '隐藏配对码';
+    pairingTimer = setTimeout(hidePairing, 60000);
+  } catch {
+    if (seq === pairingSequence) toast('无法生成配对码，请刷新面板后重试');
+  } finally {
+    if (seq === pairingSequence) toggle.disabled = false;
+  }
+}
 async function rotateToken() {
-  if (!confirm('重置令牌会断开当前手机连接，需要在手机端重新粘贴新配对码。确定继续？')) return;
+  if (!confirm('重置令牌会断开当前手机连接，需要在手机端重新扫码配对。确定继续？')) return;
+  hidePairing();
   await post('/api/token/rotate', '配对令牌已重置');
   refresh();
 }
@@ -234,23 +293,6 @@ async function refresh() {
     document.getElementById('tunnelListen').textContent = d.tunnelHost + ':' + d.tunnelPort + ' (TLS)';
     document.getElementById('certSha').textContent = d.certSha256;
     document.getElementById('lastErr').textContent = d.lastError || '无';
-
-    const pairList = document.getElementById('pairList');
-    pairList.innerHTML = '';
-    (d.pairingCodes || []).forEach((item, idx) => {
-      const row = document.createElement('div'); row.className = 'code-box';
-      const tag = document.createElement('span'); tag.className = 'tag';
-      tag.textContent = item.label + ' · ' + item.host;
-      if (idx === 0 && item.hosts && item.hosts.length > 1) {
-        tag.style.background = 'rgba(34,197,94,.18)';
-        tag.style.color = '#86efac';
-      }
-      const code = document.createElement('span'); code.className = 'code-text'; code.textContent = item.code;
-      const btn = document.createElement('button'); btn.textContent = '复制配对码';
-      btn.onclick = () => copyText(item.code, item.label);
-      row.append(tag, code, btn);
-      pairList.append(row);
-    });
 
     const logBox = document.getElementById('logBox');
     logBox.innerHTML = (d.events || []).slice().reverse().map(ev => {
